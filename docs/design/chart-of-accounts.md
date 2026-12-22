@@ -1,6 +1,6 @@
 # 日本向け勘定科目表の設計（v0.1）
 
-- 状態：設計（実装は次の作業単位）。税区分の既定値を含むため、別系統レビューを経てから確定する。
+- 状態：登録の仕組みを実装した（`erpnext_japan/accounting/`）。税区分の既定値を変えるときは、別系統レビューを経る。
 - 対象：日本の中小企業（法人、本則課税、JPY）。ERPNext 16.60.0。
 - 税区分のコードは [tax-categories.md](tax-categories.md) の §2・§3 を使う。
 - 判断と根拠の記録：[docs/decisions/2026-12-22-chart-of-accounts.md](../decisions/2026-12-22-chart-of-accounts.md)
@@ -23,6 +23,41 @@
 | 7000番台 | 営業外収益（71）・営業外費用（75） | Income / Expense |
 | 8000番台 | 特別利益（81）・特別損失（85） | Income / Expense |
 | 9000番台 | 法人税等 | Expense |
+
+### 1.1 最上位の科目
+
+ERPNext では、最上位の科目に親は無く、root_type を持つ。7100・7500・8100・8500 は個別の科目が使っているので、営業外と特別の親は帯の先頭と「400」に置く（決定記録 C6）。下の科目は、自分より前にあるいちばん近い親科目に付ける。
+
+| コード | 科目 | root_type |
+|---|---|---|
+| 1000 | 資産 | Asset |
+| 2000 | 負債 | Liability |
+| 3000 | 純資産 | Equity |
+| 4000 | 売上高 | Income |
+| 5000 | 売上原価 | Expense |
+| 6000 | 販売費及び一般管理費 | Expense |
+| 7000 | 営業外収益 | Income |
+| 7400 | 営業外費用 | Expense |
+| 8000 | 特別利益 | Income |
+| 8400 | 特別損失 | Expense |
+| 9000 | 法人税等 | Expense |
+
+### 1.2 会社の既定の科目
+
+会社（Company）に設定する。空にする項目は決定記録 C9 に書く。
+
+| 項目 | 科目コード | 科目 |
+|---|---|---|
+| `default_receivable_account` | 1131 | 売掛金 |
+| `default_payable_account` | 2111 | 買掛金 |
+| `default_cash_account` | 1110 | 現金 |
+| `default_bank_account` | 1121 | 普通預金 |
+| `default_income_account` | 4100 | 売上高 |
+| `default_expense_account` | 5110 | 仕入高 |
+| `round_off_account` | 7540 | 端数調整 |
+| `accumulated_depreciation_account` | 1518 | 減価償却累計額 |
+| `depreciation_expense_account` | 6170 | 減価償却費 |
+| `capital_work_in_progress_account` | 1517 | 建設仮勘定 |
 
 ## 2. 科目一覧
 
@@ -240,4 +275,4 @@ ERPNext 標準の損益計算書は「Profit for the year」だけで、営業�
 - **建設仮勘定の別の処理**：目的物の全部の引渡しを受けた課税期間に、まとめて課税仕入れとする処理も認められる（No.6483）。v0.1 では、原則の都度の処理だけを扱う。
 - **居住用の賃貸建物**：取得の仕入税額控除に制限があるかを、国税庁の資料で確かめていない。建物（1510）の既定値 P10 は事務所・店舗・工場を想定している。居住用の賃貸建物を取得するときは、個別に確認する。
 - **ERPNext の account_type の選び方**：Tax 型の科目を税率ごとに分けた場合に、ERPNext の帳票（GST 等の地域機能は日本に無い）でどう集計できるかは、実装の単位で確かめる。
-- **段階利益の帳票**：標準の Financial Statements で表現できるか、独自帳票が要るかは未確認。
+- **段階利益の帳票**：標準の Financial Statements で表現できるか、独自帳票が要るかは未確認。標準の Financial Report Template は、科目の Account Category で集計する。この科目表には Account Category を付けていないので、そのままでは金額が入らない見込み（未確認）。
