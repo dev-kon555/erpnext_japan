@@ -22,9 +22,12 @@ CLAUDE.md の「MCP サーバの安全設計」を、次のように実装して
 ```sh
 cd mcp-server
 python3.12 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/pip install --require-hashes -r requirements-dev.lock
+.venv/bin/pip install --no-deps --no-build-isolation -e .
 .venv/bin/pytest            # ユニットテスト（ERPNext は偽装）
 ```
+
+依存は `requirements-dev.lock` で版とハッシュを固定しています。PyPI の中身がすり替わると、ハッシュが合わず導入が止まります。依存を更新するときは、新しい仮想環境で `pip install -e ".[dev]"` を実行し、テストが通ったら、その版の一覧とハッシュで `requirements-dev.lock` を作り直します。
 
 ERPNext に接続して起動する（stdio）:
 

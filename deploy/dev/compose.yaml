@@ -83,7 +83,7 @@ services:
       DB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?setup.sh で .env を作ってください}
 
   db:
-    image: mariadb:11.8
+    image: mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
     networks:
       - frappe_network
     healthcheck:
@@ -146,7 +146,7 @@ services:
     environment: *redis-env
 
   redis-queue:
-    image: redis:6.2-alpine
+    image: redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881
     networks:
       - frappe_network
     deploy:
@@ -156,7 +156,7 @@ services:
       - redis-queue-data:/data
 
   redis-cache:
-    image: redis:6.2-alpine
+    image: redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881
     networks:
       - frappe_network
     deploy:
