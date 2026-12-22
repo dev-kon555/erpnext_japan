@@ -1,0 +1,2 @@
+# ERPNext 検証環境の秘密情報（setup.sh が作る）
+deploy/dev/.env
