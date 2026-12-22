@@ -30,10 +30,19 @@
 - erpdev の Ollama.app は起動しているが、内部の `ollama serve` は「127.0.0.1:11434 は使用中」で終了し、約1秒ごとに再起動を繰り返している（12/15 から）。そのためログが増え続けている（~/.ollama/logs、約 1 週間で数十 MB）。
 - 127.0.0.1:11434 で待ち受けているのはオーナーアカウント（tatsuya）の ollama で、gpt-oss:120b、qwen3.6:35b、qwen3.8:latest を返す。
 - erpdev 自身のモデル置き場（~/.ollama/models、46 GB）には qwen3.8:latest、qwen3.6:35b、qwen3.5:9b がある。ただしサーバが動いていないため使われていない。
-- 推奨：erpdev の ollama を別のポート（例 127.0.0.1:11435）で動かし、erpdev のツールはそこを使う。アカウントを分けた目的（作業領域の分離）に沿い、オーナー側を止めずに済むため。オーナーの環境と erpdev の常駐設定に関わるので、今回は変えていない。
+- 対応：erpdev の ollama を 127.0.0.1:11435 で動かすことにした（オーナー判断）。アカウントを分けた目的（作業領域の分離）に沿い、オーナー側を止めずに済むため。
+
+### erpdev の ollama を 11435 に移した
+結論：erpdev の ollama serve が 127.0.0.1:11435 で動き、erpdev 自身のモデル（qwen3.5:9b、qwen3.8:latest、qwen3.6:35b）を返す。qwen3.5:9b で日本語の応答を確認した。再起動ループは止まり、server.log は増えなくなった。オーナー側の 11434 は変えていない。
+
+- 設定の方法：Ollama.app の設定（db.sqlite）にはポートの項目がない。そのため環境変数 OLLAMA_HOST を使う。外部公開（expose）はオフのまま。
+  - ~/Library/LaunchAgents/local.erpdev.ollama-env.plist：ログイン時に ~/.local/bin/erpdev-ollama-env.sh を実行する。スクリプトは launchctl setenv で OLLAMA_HOST を設定し、Ollama.app がそれより先に起動していれば止めて起動し直す。
+  - ~/.zprofile：シェルから使う ollama コマンドのために OLLAMA_HOST=127.0.0.1:11435 を設定した。
+- Ollama.app は AppleScript の終了要求を拒否するので、SIGTERM で止める。止める対象はプロセス名の完全一致（Ollama）で選ぶ。コマンドライン全体で照合すると、同じ文字列を含む別のプロセスまで止めてしまう。設定の途中でこれが一度起き、erpdev の Ollama.app と作業用のシェルが止まった。オーナー側には影響しなかった（pkill は自ユーザのプロセスに限られる）。
+- 再起動後の動作（ログイン時の実行順）はまだ確かめていない。
 
 ## 残り（手順E→F）
-- erpdev のローカル LLM を erpdev 自身のサーバで動かす（ポートの分け方をオーナーが決めたうえで設定し、再起動ループを止める）。
+- erpdev を再ログインし、ollama が 11435 で自動起動することを確かめる。
 - colima の常設インスタンスを ERPNext の構成に合わせた資源量で作る。
 - main の保護にステータスチェック必須（Secret scan (gitleaks)）を追加する。PR #1 はマージ済みで、CI はオーナーが PR #2 で追加した。保護設定は erpdev の権限では読めないため、設定済みかどうかは確かめていない。
 - 手順F の点検が全て通るまで開発は開始しない。
