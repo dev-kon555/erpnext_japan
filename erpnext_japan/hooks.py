@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-only
+app_name = "erpnext_japan"
+app_title = "ERPNext Japan"
+app_publisher = "erpnext_japan contributors"
+app_description = "ERPNext の日本向けアプリ（作成中）"
+app_license = "gpl-3.0"
+required_apps = ["erpnext"]
+
+after_install = "erpnext_japan.accounting.setup.create_fields"
+after_migrate = "erpnext_japan.accounting.setup.create_fields"
+
+doc_events = {
+    "Company": {
+        "before_insert": "erpnext_japan.accounting.setup.before_company_insert",
+        "on_update": "erpnext_japan.accounting.setup.on_company_update",
+    }
+}
+
+override_whitelisted_methods = {
+    "erpnext.accounts.doctype.account.chart_of_accounts.chart_of_accounts.get_charts_for_country": (
+        "erpnext_japan.accounting.setup.get_charts_for_country"
+    )
+}
