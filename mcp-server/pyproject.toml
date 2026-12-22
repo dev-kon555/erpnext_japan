@@ -1,0 +1,27 @@
+[project]
+name = "erpnext-japan-mcp"
+version = "0.1.0.dev0"
+description = "ERPNext を日本の中小企業に導入するための MCP サーバ（業務単位のツール、ロール権限準拠、書き込みは既定 dry-run）"
+license = "GPL-3.0-only"
+requires-python = ">=3.12"
+dependencies = [
+  "mcp>=2.4,<3",
+  "httpx>=0.28",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9", "pytest-asyncio>=1"]
+
+[project.scripts]
+erpnext-japan-mcp = "erpnext_japan_mcp.server:main"
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

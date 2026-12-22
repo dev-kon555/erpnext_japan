@@ -1,2 +1,8 @@
 # ERPNext 検証環境の秘密情報（setup.sh が作る）
 deploy/dev/.env
+
+# MCP サーバの開発用
+mcp-server/.venv/
+*.egg-info/
+__pycache__/
+.pytest_cache/
