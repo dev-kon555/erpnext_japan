@@ -1,0 +1,453 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""消費税の計算部品の参照実装（二重実装の照合用）。
+
+主実装を見ずに、次の文書だけから書いた。コメントでは次のように略す。
+  API  = docs/design/tax-core-api.md
+  設計 = docs/design/tax-categories.md
+  科目 = docs/design/chart-of-accounts.md
+  決定 = docs/decisions/2026-12-22-tax-categories.md
+「解釈」と書いたコメントは、文書だけでは決まらず、この実装で選んだ読み方を示す。
+"""
+
+import datetime
+import math
+from fractions import Fraction
+
+# ---------------------------------------------------------------------------
+# 規則の表
+# ---------------------------------------------------------------------------
+
+# 飲食料品の税率引下げの期間（設計 §1、§4.1 の 6）。両端を含む。
+REDUCTION_FIRST_DAY = datetime.date(2027, 4, 1)
+REDUCTION_LAST_DAY = datetime.date(2029, 3, 31)
+
+# 今の税率の開始日（API §1）。これより前の日付は扱わない。
+CURRENT_RATES_FIRST_DAY = datetime.date(2019, 10, 1)
+
+NATURES = ("taxable", "export", "exempt", "out_of_scope")
+ITEM_KINDS = ("standard", "food", "newspaper")
+ROUNDINGS = ("down", "half_up", "up")
+
+# 売上の税区分（設計 §2）。課税売上は税率、それ以外は None。
+SALES_RATE = {
+    "S10": 10,
+    "S08R": 8,
+    "S01F": 1,
+    "S08N": 8,
+    "S08T": 8,
+    "SEX": None,
+    "SNT": None,
+    "SOUT": None,
+}
+
+# 課税仕入れの税区分と税率（設計 §3）。
+PURCHASE_RATE = {"P10": 10, "P08R": 8, "P01F": 1, "P08N": 8}
+# 税額を計算しない仕入の税区分（設計 §3）。
+PURCHASE_NO_TAX = ("PNT", "POUT", "PRC")
+
+# 控除区分（設計 §3.1）。並びは API §2.6 の groups の並び。
+CREDITS = ("invoice", "transitional", "books", "none")
+
+# 免税事業者等からの仕入れの控除割合（設計 §1、§3.1）。（開始日、割合）。
+RATIO_STEPS = (
+    (datetime.date(2023, 10, 1), 80),
+    (datetime.date(2026, 10, 1), 70),
+    (datetime.date(2028, 10, 1), 50),
+    (datetime.date(2030, 10, 1), 30),
+    (datetime.date(2031, 10, 1), 0),
+)
+
+# 税額の科目（科目 §2.1・§2.2）。
+SALES_ACCOUNT = {
+    "S10": "2150",
+    "S08R": "2151",
+    "S08N": "2152",
+    "S08T": "2153",
+    "S01F": "2154",
+    "SEX": None,
+    "SNT": None,
+    "SOUT": None,
+}
+FULL_CREDIT_ACCOUNT = {"P10": "1170", "P08R": "1171", "P08N": "1172", "P01F": "1173"}
+TRANSITIONAL_ACCOUNT = {"P10": "1175", "P08R": "1176", "P08N": "1176", "P01F": "1177"}
+IMPORT_ACCOUNT = "1174"
+
+
+# ---------------------------------------------------------------------------
+# 入力の検査（API §1）
+# ---------------------------------------------------------------------------
+
+
+def _check_amount(value, name):
+    """金額は int だけ。bool、小数、文字列は TypeError。"""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} は円の整数（int）で渡す: {value!r}")
+
+
+def _check_date(value, name):
+    """日付は datetime.date だけ。None は ValueError、datetime は TypeError。"""
+    if value is None:
+        raise ValueError(f"{name} が無い")
+    if isinstance(value, datetime.datetime) or not isinstance(value, datetime.date):
+        raise TypeError(f"{name} は datetime.date で渡す: {value!r}")
+
+
+def _check_rate_date(value, name):
+    """税率を決める日付。2019-10-01 より前は ValueError（API §1）。"""
+    _check_date(value, name)
+    if value < CURRENT_RATES_FIRST_DAY:
+        raise ValueError(f"{name} が 2019-10-01 より前: {value}")
+
+
+def _check_flag(value, name):
+    """inclusive・transitional が bool でなければ TypeError（API §1）。"""
+    if not isinstance(value, bool):
+        raise TypeError(f"{name} は bool で渡す: {value!r}")
+
+
+def _check_code(value, allowed, name):
+    """知らないコード（型が違うものを含む）は ValueError（API §1）。"""
+    if not isinstance(value, str) or value not in allowed:
+        raise ValueError(f"{name} が正しくない: {value!r}")
+
+
+def _is_rate(value):
+    """税率は int の 10・8・1 だけ。10.0 や True は認めない（API §1）。"""
+    return type(value) is int and value in (10, 8, 1)
+
+
+def _required(line, key):
+    """category か amount の無い明細は ValueError（API §1）。"""
+    if key not in line:
+        raise ValueError(f"明細に {key} が無い: {line!r}")
+    return line[key]
+
+
+def _in_reduction_period(day):
+    return REDUCTION_FIRST_DAY <= day <= REDUCTION_LAST_DAY
+
+
+# ---------------------------------------------------------------------------
+# 端数処理と割り振り
+# ---------------------------------------------------------------------------
+
+
+def _round(value, rounding):
+    """1円未満の端数処理。絶対値で処理してから符号を戻す（API §3 の 1、決定 D8）。"""
+    magnitude = abs(value)
+    if rounding == "down":
+        result = math.floor(magnitude)
+    elif rounding == "half_up":
+        result = math.floor(magnitude + Fraction(1, 2))
+    else:  # "up"
+        result = math.ceil(magnitude)
+    return -result if value < 0 else result
+
+
+def _tax_before_rounding(amount, rate, inclusive):
+    """対価の合計から求めた、端数処理の前の税額（設計 §6.1・§6.2）。"""
+    if inclusive:
+        return Fraction(amount * rate, 100 + rate)
+    return Fraction(amount * rate, 100)
+
+
+def _allocate(tax, amounts, values):
+    """確定した税額 tax を要素に割り振る（API §3 の 2 と 4、決定 D11）。
+
+    amounts は要素の金額、values は手順 1 で求めた要素ごとの端数処理前の税額。
+    どちらも優先の順（仕入は入力の順、売上は税区分コードの順）で渡す。
+    """
+    # 金額が 0円でない要素の番号。n はその数。
+    nonzero = [i for i, amount in enumerate(amounts) if amount != 0]
+    n = len(nonzero)
+
+    # 手順 5：すべての要素が 0円のとき。
+    if n == 0:
+        if tax != 0:
+            raise ValueError("すべての要素が 0円なのに、税額が 0円でない")
+        return [0 for _ in amounts]
+
+    # 手順 2：符号を決める。
+    reverse = tax < 0 or (tax == 0 and amounts[nonzero[0]] < 0)
+    if reverse:
+        tax = -tax
+        values = [-value for value in values]
+
+    # 手順 3：床関数で丸め、小数部分を求める。
+    shares = [math.floor(value) for value in values]
+    fractions = [value - share for value, share in zip(values, shares)]
+
+    # 手順 4：差 d を配る。divmod の商は床関数、余りは 0 以上 n 未満。
+    difference = tax - sum(shares)
+    quotient, remainder = divmod(difference, n)
+    for i in nonzero:
+        shares[i] += quotient
+    by_fraction = sorted(nonzero, key=lambda i: (-fractions[i], i))
+    for i in by_fraction[:remainder]:
+        shares[i] += 1
+
+    # 手順 5：金額が 0円の要素は、値も配る額も 0円なので 0円のまま。
+    return [-share for share in shares] if reverse else shares
+
+
+# ---------------------------------------------------------------------------
+# 公開する関数（API §2）
+# ---------------------------------------------------------------------------
+
+
+def sales_category(nature, item_kind, delivery_date, transitional=False):
+    """売上の税区分（API §2.1、設計 §4.1）。"""
+    _check_code(nature, NATURES, "nature")
+    # item_kind と delivery_date は、nature によらず確かめる。
+    _check_code(item_kind, ITEM_KINDS, "item_kind")
+    _check_rate_date(delivery_date, "delivery_date")
+    _check_flag(transitional, "transitional")
+
+    # 設計 §4.1 の 1〜4：取引の性質が先に決まる。
+    if nature == "out_of_scope":
+        return "SOUT"
+    if nature == "exempt":
+        return "SNT"
+    if nature == "export":
+        return "SEX"
+
+    # 5. 新聞の定期購読
+    if item_kind == "newspaper":
+        return "S08N"
+
+    # 6. 飲食料品は引渡し日で判定
+    if item_kind == "food":
+        if _in_reduction_period(delivery_date):
+            return "S08T" if transitional else "S01F"
+        return "S08R"
+
+    # 7. それ以外
+    return "S10"
+
+
+def purchase_category(item_kind, seller_rate):
+    """仕入の税区分。売り手が適用した税率に従う（API §2.2、設計 §3）。"""
+    _check_code(item_kind, ITEM_KINDS, "item_kind")
+    if not _is_rate(seller_rate):
+        raise ValueError(f"seller_rate が正しくない: {seller_rate!r}")
+
+    allowed = {
+        ("standard", 10): "P10",
+        ("food", 8): "P08R",
+        ("food", 1): "P01F",
+        ("newspaper", 8): "P08N",
+    }
+    if (item_kind, seller_rate) not in allowed:
+        raise ValueError(f"認めない組合せ: {item_kind} と {seller_rate}%")
+    return allowed[(item_kind, seller_rate)]
+
+
+def expected_purchase_rate(item_kind, purchase_date):
+    """引渡し日から求めた税率（API §2.3）。経過的な取扱いは考えない。"""
+    _check_code(item_kind, ITEM_KINDS, "item_kind")
+    _check_rate_date(purchase_date, "purchase_date")
+    if item_kind == "standard":
+        return 10
+    if item_kind == "newspaper":
+        return 8
+    return 1 if _in_reduction_period(purchase_date) else 8
+
+
+def transitional_ratio(purchase_date):
+    """免税事業者等からの仕入れの控除割合（API §2.4、設計 §1）。"""
+    _check_date(purchase_date, "purchase_date")
+    if purchase_date < RATIO_STEPS[0][0]:
+        raise ValueError("2023-10-01 より前の仕入れには経過措置の割合が無い")
+    ratio = None
+    for first_day, step_ratio in RATIO_STEPS:
+        if purchase_date >= first_day:
+            ratio = step_ratio
+    return ratio
+
+
+def sales_tax(lines, inclusive, rounding="down"):
+    """請求書 1 枚の売上税額（API §2.5、設計 §5.3 の 1〜3）。"""
+    _check_flag(inclusive, "inclusive")
+    _check_code(rounding, ROUNDINGS, "rounding")
+    if not lines:
+        raise ValueError("明細が無い")
+
+    # 税区分ごとに対価を合計する。
+    category_amount = {}
+    for line in lines:
+        category = _required(line, "category")
+        amount = _required(line, "amount")
+        _check_code(category, SALES_RATE, "category")
+        _check_amount(amount, "amount")
+        category_amount[category] = category_amount.get(category, 0) + amount
+
+    by_category = {
+        category: {"amount": category_amount[category], "tax": 0}
+        for category in sorted(category_amount)
+    }
+
+    by_rate = {}
+    for rate in (10, 8, 1):
+        # 税区分コードの順（割り振りで小数部分が同じときの優先順）。
+        categories = [c for c in sorted(category_amount) if SALES_RATE[c] == rate]
+        if not categories:
+            continue
+        # 1. 同じ税率の対価を、税区分をまたいで合計する。
+        amounts = [category_amount[c] for c in categories]
+        rate_amount = sum(amounts)
+        # 2. 合計から税額を計算し、1 回だけ端数処理する。
+        rate_tax = _round(_tax_before_rounding(rate_amount, rate, inclusive), rounding)
+        # 明細があれば、合計が 0円でもその税率を by_rate に出す。
+        by_rate[rate] = {"amount": rate_amount, "tax": rate_tax}
+        # 3. 税区分ごとの端数処理前の税額から割り振る。
+        values = [_tax_before_rounding(a, rate, inclusive) for a in amounts]
+        for category, share in zip(categories, _allocate(rate_tax, amounts, values)):
+            by_category[category]["tax"] = share
+
+    total_tax = sum(entry["tax"] for entry in by_rate.values())
+    total_amount = sum(category_amount.values())
+    return {
+        "by_rate": by_rate,
+        "by_category": by_category,
+        "total_tax": total_tax,
+        "grand_total": total_amount if inclusive else total_amount + total_tax,
+    }
+
+
+def _check_purchase_line(line, inclusive):
+    """仕入の明細 1 行の検査（API §2.6）。"""
+    category = _required(line, "category")
+    _check_code(category, tuple(PURCHASE_RATE) + PURCHASE_NO_TAX, "category")  # PIMP は対象外
+    _check_amount(_required(line, "amount"), "amount")
+
+    # credit と purchase_date の項目が無いときは None と同じに扱う（API §1）。
+    credit = line.get("credit")
+    if category in PURCHASE_NO_TAX:
+        if credit is not None:
+            raise ValueError(f"{category} に控除区分は付けられない: {credit!r}")
+        # purchase_date は使わず、確かめない。
+        return
+
+    _check_code(credit, CREDITS, "credit")
+    _check_date(line.get("purchase_date"), "purchase_date")
+    # 解釈：2019-10-01 より前の purchase_date を ValueError にするのは §2.1 と §2.3 だけと
+    # 読み、ここでは確かめない。
+    if not inclusive and credit != "invoice":
+        raise ValueError("税抜の請求書では、課税仕入れは「適格」だけを認める（決定 D10）")
+
+
+def purchase_tax(lines, inclusive, stated_tax=None):
+    """請求書 1 枚の仕入税額（API §2.6、§3、設計 §3.1・§5.3）。"""
+    _check_flag(inclusive, "inclusive")
+    if not lines:
+        raise ValueError("明細が無い")
+    for line in lines:
+        _check_purchase_line(line, inclusive)
+
+    # 課税仕入れを（税率、控除区分、割合）でまとめる。値は明細の番号（入力の順）。
+    members = {}
+    for index, line in enumerate(lines):
+        if line["category"] in PURCHASE_NO_TAX:
+            continue
+        rate = PURCHASE_RATE[line["category"]]
+        credit = line["credit"]
+        if credit == "transitional":
+            ratio = transitional_ratio(line["purchase_date"])
+        elif credit == "none":
+            ratio = 0
+        else:  # invoice、books
+            ratio = 100
+        members.setdefault((rate, credit, ratio), []).append(index)
+
+    # stated_tax は「適格」の明細がある税率だけを認める。
+    stated = {} if stated_tax is None else stated_tax
+    for rate, tax in stated.items():
+        if not _is_rate(rate) or (rate, "invoice", 100) not in members:
+            raise ValueError(f"stated_tax の税率 {rate!r} に当たる「適格」の明細が無い")
+        _check_amount(tax, "stated_tax")
+
+    # 税率の大きい順、控除区分の順、割合の大きい順。
+    ordered_keys = sorted(members, key=lambda k: (-k[0], CREDITS.index(k[1]), -k[2]))
+
+    line_tax = [0 for _ in lines]
+    groups = []
+    warnings = []
+    for key in ordered_keys:
+        rate, credit, ratio = key
+        amounts = [lines[i]["amount"] for i in members[key]]
+        group_amount = sum(amounts)
+        full_tax = _tax_before_rounding(group_amount, rate, inclusive)
+
+        if credit == "invoice":
+            # API §3 の 5：記載額があればその額。無ければ税込の合計から計算して切り捨て。
+            computed = _round(full_tax, "down")
+            if rate in stated:
+                group_tax = stated[rate]
+                if abs(group_tax - computed) > 1:
+                    warnings.append(
+                        f"{rate}%：記載された税額 {group_tax}円と計算値 {computed}円の差が 1円を超える"
+                    )
+            elif inclusive:
+                group_tax = computed
+            else:
+                raise ValueError(f"税抜の請求書には {rate}% の stated_tax が必要")
+        else:
+            # 設計 §3.1：税額 × 割合。端数処理は最後に 1 回だけ切り捨て。
+            # 帳簿のみは割合 100、控除不可は 0。
+            group_tax = _round(full_tax * Fraction(ratio, 100), "down")
+            if credit == "transitional" and ratio == 0:
+                warnings.append(f"{rate}%：経過措置の控除割合が 0 の仕入れがある")
+
+        # 明細ごとの端数処理前の税額。仕入ではさらに割合を掛ける（API §3 の 2 の手順 1）。
+        values = [
+            _tax_before_rounding(a, rate, inclusive) * Fraction(ratio, 100) for a in amounts
+        ]
+        for i, share in zip(members[key], _allocate(group_tax, amounts, values)):
+            line_tax[i] = share
+        groups.append(
+            {
+                "rate": rate,
+                "credit": credit,
+                "ratio": ratio,
+                "amount": group_amount,
+                "tax": group_tax,
+            }
+        )
+
+    result_lines = [
+        {"tax": tax, "cost": line["amount"] - tax if inclusive else line["amount"]}
+        for line, tax in zip(lines, line_tax)
+    ]
+    total_tax = sum(entry["tax"] for entry in result_lines)
+    total_cost = sum(entry["cost"] for entry in result_lines)
+    return {
+        "lines": result_lines,
+        "groups": groups,
+        "total_tax": total_tax,
+        "total_cost": total_cost,
+        "grand_total": total_cost + total_tax,
+        "warnings": warnings,
+    }
+
+
+def tax_account(category, credit=None):
+    """税額を計上する科目コード（API §2.7、科目 §2.1・§2.2）。"""
+    known = tuple(SALES_RATE) + tuple(PURCHASE_RATE) + PURCHASE_NO_TAX + ("PIMP",)
+    _check_code(category, known, "category")
+
+    if category in PURCHASE_RATE:
+        _check_code(credit, CREDITS, "credit")  # 課税仕入れでは必須
+        if credit == "transitional":
+            return TRANSITIONAL_ACCOUNT[category]
+        if credit == "none":
+            return None  # 控除不可は税額を計上しない
+        return FULL_CREDIT_ACCOUNT[category]  # invoice、books
+
+    # 課税仕入れ以外に credit を付けたら ValueError。
+    if credit is not None:
+        raise ValueError(f"{category} に控除区分は付けられない: {credit!r}")
+    if category == "PIMP":
+        return IMPORT_ACCOUNT
+    if category in PURCHASE_NO_TAX:
+        return None
+    return SALES_ACCOUNT[category]
