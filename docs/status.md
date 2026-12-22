@@ -98,5 +98,14 @@
 - 動作確認：hello-world と nginx で、コンテナの実行と 127.0.0.1 へのポート転送を確認した。
 - ログイン時の自動起動は設定していない。再起動後は `colima start` が必要。
 
+### 共有の限定と自動起動（同日、オーナー判断）
+結論：VM と共有するディレクトリをリポジトリ（/Users/erpdev/erpnext_japan、読み書き可）だけに絞った。ログイン時に colima が起動するよう設定した。
+
+- 共有：colima.yaml の mounts にリポジトリだけを指定した。VM からは ~/.ssh や ~/llm-work が見えなくなり、コンテナから ~/.ssh を bind mount しても中身は空になることを確認した。リポジトリはコンテナから読める。
+- 自動起動：~/Library/LaunchAgents/local.erpdev.colima.plist で、ログイン時に `colima start` を 1 回だけ実行する。ログは ~/Library/Logs/colima.log。Homebrew はオーナーのアカウントのものなので、`brew services` は使っていない。
+  - 最初は `colima start --foreground` を常駐させる形にした。しかしこのプロセスはシグナルを受けるまで終了せず、`colima stop` の後も残って、LaunchAgent から起動し直せなくなった。そこで、1 回だけ起動して終わる形に改めた。
+  - 止める・起動し直すときは `colima stop` / `colima start` を使う。手動で止めた後に LaunchAgent が勝手に起動し直さないこと、起動し直しても共有とポートの設定が保たれることを確認した。
+- 再ログイン後に実際に自動起動するかは、まだ確かめていない。
+
 ## 残り
-- erpdev を再ログインし、ollama が 11435 で自動起動することを確かめる。
+- erpdev を再ログインし、ollama（127.0.0.1:11435）と colima が自動起動することを確かめる。ユーザの切り替えではセッションが続くため、完全にログアウトしてからログインし直す必要がある。
