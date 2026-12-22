@@ -97,20 +97,33 @@ def _tax_on(amount, rate, inclusive, rounding, ratio=100):
 
 
 def _allocate(tax, amounts, rate, inclusive, ratio=100):
-    """確定した税額を、要素ごとの端数処理前の税額をもとに割り振る（D11）。"""
+    """計算した税額を、要素ごとの端数処理前の税額をもとに割り振る（D11）。"""
     nonzero = [i for i, amount in enumerate(amounts) if amount]
     if not nonzero:
-        if tax:
-            raise ValueError("金額がすべて 0円なので、税額を割り振れない")
         return [0] * len(amounts)
     if tax < 0 or (tax == 0 and amounts[nonzero[0]] < 0):
         return [-share for share in _allocate(-tax, [-amount for amount in amounts], rate, inclusive, ratio)]
-    denominator = _denominator(rate, inclusive)
-    parts = [divmod(amount * rate * ratio, denominator) for amount in amounts]
+    parts = [divmod(amount * rate * ratio, _denominator(rate, inclusive)) for amount in amounts]
+    return _hand_out(tax, parts, nonzero)
+
+
+def _allocate_difference(difference, amounts):
+    """記載された税額と計算値の差を、金額の絶対値の比で割り振る（D11）。"""
+    total = sum(abs(amount) for amount in amounts)
+    if total == 0:
+        raise ValueError("金額がすべて 0円なので、税額を割り振れない")
+    if difference < 0:
+        return [-share for share in _allocate_difference(-difference, amounts)]
+    parts = [divmod(difference * abs(amount), total) for amount in amounts]
+    return _hand_out(difference, parts, [i for i, amount in enumerate(amounts) if amount])
+
+
+def _hand_out(target, parts, candidates):
+    """切り捨てた値の合計が target になるまで、余りの大きい順（同じなら先の要素）に 1円ずつ足す。"""
     shares = [floor for floor, _ in parts]
-    each, extra = divmod(tax - sum(shares), len(nonzero))
-    for position, i in enumerate(sorted(nonzero, key=lambda i: (-parts[i][1], i))):
-        shares[i] += each + (position < extra)
+    order = sorted(candidates, key=lambda i: (-parts[i][1], i))
+    for i in order[: target - sum(shares)]:
+        shares[i] += 1
     return shares
 
 
@@ -200,7 +213,9 @@ def purchase_tax(lines, inclusive, stated_tax=None):
     _check_flag(inclusive, "inclusive")
     if not lines:
         raise ValueError("明細が無い")
-    stated = dict(stated_tax or {})
+    if stated_tax is not None and not isinstance(stated_tax, dict):
+        raise TypeError("stated_tax は dict か None で渡す")
+    stated = stated_tax or {}
     for rate, tax in stated.items():
         _check_rate(rate)
         _check_yen(tax, "stated_tax")
@@ -234,13 +249,17 @@ def purchase_tax(lines, inclusive, stated_tax=None):
         member_amounts = [amounts[i] for i in members]
         total = sum(member_amounts)
         tax = _tax_on(total, rate, inclusive, "down", ratio)
+        shares = _allocate(tax, member_amounts, rate, inclusive, ratio)
         if credit == "invoice" and rate in stated:
             if abs(stated[rate] - tax) > 1:
                 warnings.append(f"{rate}%：記載された税額 {stated[rate]}円と計算値 {tax}円が 1円を超えて違う")
+            if stated[rate] != tax:
+                extras = _allocate_difference(stated[rate] - tax, member_amounts)
+                shares = [share + extra for share, extra in zip(shares, extras, strict=True)]
             tax = stated[rate]
         if credit == "transitional" and ratio == 0:
             warnings.append(f"{rate}%：経過措置の期間が終わっているため控除できない")
-        for i, share in zip(members, _allocate(tax, member_amounts, rate, inclusive, ratio), strict=True):
+        for i, share in zip(members, shares, strict=True):
             line_tax[i] = share
         results.append({"rate": rate, "credit": credit, "ratio": ratio, "amount": total, "tax": tax})
 

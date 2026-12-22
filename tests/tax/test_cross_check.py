@@ -99,6 +99,10 @@ def test_purchase_random():
         if isinstance(result, str):
             continue
         accepted += 1
+        negated = core.purchase_tax(
+            [{**line, "amount": -line["amount"]} for line in lines], inclusive, {r: -t for r, t in stated.items()}
+        )
+        assert [-line["tax"] for line in negated["lines"]] == [line["tax"] for line in result["lines"]]
         assert sum(line["tax"] for line in result["lines"]) == result["total_tax"]
         assert result["total_cost"] + result["total_tax"] == result["grand_total"]
         if inclusive:
@@ -132,7 +136,12 @@ GOOD = {"category": "P10", "amount": 1100, "credit": "books", "purchase_date": d
         ("purchase_tax", ([{**GOOD, "credit": "invoice"}], True, {5: 1})),
         ("purchase_tax", ([{**GOOD, "credit": "invoice", "amount": 0}], True, {10: 1})),
         ("purchase_tax", ([{"category": "PNT", "amount": 500}], False, None)),
-        # 差 d が負、または要素の数より大きくなる例
+        *[("purchase_tax", ([{**GOOD, "credit": "invoice"}], True, bad)) for bad in (0, False, "", [], [(10, 100)])],
+        # 計算値が 0円で、最初の要素が負の例
+        ("sales_tax", ([{"category": c, "amount": a} for c, a in (("S08N", -1), ("S08R", 24), ("S08T", -13))], True, "down")),
+        # 記載された税額が計算値と違う例
+        ("purchase_tax", ([{**GOOD, "credit": "invoice", "amount": a} for a in (1, 10999)], True, {10: 1050})),
+        ("purchase_tax", ([{**GOOD, "credit": "invoice", "amount": a} for a in (1000, 1005)], True, {10: 183})),
         ("purchase_tax", ([{**GOOD, "credit": "invoice", "amount": a} for a in (1, 2, 1003)], True, {10: 90})),
         ("purchase_tax", ([{**GOOD, "credit": "invoice", "amount": a} for a in (19, -34)], False, {10: 0})),
     ],

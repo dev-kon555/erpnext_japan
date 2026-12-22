@@ -145,6 +145,7 @@ def test_expired_ratio_and_not_deductible():
         (lambda: core.purchase_tax([buy("P10", 1, "books")], True, {10: 0}), ValueError),
         (lambda: core.purchase_tax([buy("PIMP", 1, None)], True), ValueError),
         (lambda: core.purchase_tax([buy("P10", 0, "invoice")], True, {10: 1}), ValueError),
+        (lambda: core.purchase_tax([buy("P10", 1100, "invoice")], True, 0), TypeError),
         (lambda: core.purchase_category("food", 8.0), ValueError),
         (lambda: core.sales_category("taxable", "standard", date(2019, 9, 30)), ValueError),
         (lambda: core.sales_tax([{"category": "S10"}], False), ValueError),
@@ -163,6 +164,42 @@ def test_mixed_signs_keep_the_breakdown_close():
     assert [line["tax"] for line in result["lines"]] == [1000, -1000]
     result = sale(("S08R", 10800), ("S08N", -10800), inclusive=True)
     assert (result["by_category"]["S08R"]["tax"], result["by_category"]["S08N"]["tax"]) == (800, -800)
+
+
+def test_large_stated_difference_follows_amounts():
+    result = core.purchase_tax([buy("P10", 1, "invoice"), buy("P10", 10999, "invoice")], True, {10: 1050})
+    assert [line["tax"] for line in result["lines"]] == [0, 1050]
+    result = core.purchase_tax([buy("P08N", 108, "invoice"), buy("P08R", 1080000, "invoice")], True, {8: 80040})
+    assert [line["tax"] for line in result["lines"]] == [8, 80032]
+
+
+def test_rounding_half_and_ties():
+    assert sale(("S10", 5), rounding="half_up")["total_tax"] == 1
+    assert sale(("S10", 4), rounding="half_up")["total_tax"] == 0
+    tied = sale(("S08T", 50), ("S08N", 50), inclusive=True)["by_category"]  # 端数処理前はどちらも 3.70円
+    assert (tied["S08N"]["tax"], tied["S08T"]["tax"]) == (4, 3)
+
+
+def test_groups_order_and_warning_text():
+    lines = [
+        buy("P08R", 1080, "none"),
+        buy("P08R", 1080, "transitional", date(2031, 10, 1)),
+        buy("P10", 1100, "transitional"),
+        buy("P10", 1100, "transitional", date(2026, 9, 30)),
+        buy("P10", 1100, "invoice"),
+    ]
+    result = core.purchase_tax(lines, True, {10: 200})
+    assert [(g["rate"], g["credit"], g["ratio"]) for g in result["groups"]] == [
+        (10, "invoice", 100), (10, "transitional", 80), (10, "transitional", 70),
+        (8, "transitional", 0), (8, "none", 0),
+    ]
+    assert [text.split("%")[0] for text in result["warnings"]] == ["10", "8"]
+
+
+def test_first_supported_day():
+    assert core.expected_purchase_rate("food", date(2019, 10, 1)) == 8
+    with pytest.raises(ValueError):
+        core.expected_purchase_rate("food", date(2019, 9, 30))
 
 
 def test_accounts():

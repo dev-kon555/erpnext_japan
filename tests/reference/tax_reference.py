@@ -151,43 +151,66 @@ def _tax_before_rounding(amount, rate, inclusive):
     return Fraction(amount * rate, 100)
 
 
-def _allocate(tax, amounts, values):
-    """確定した税額 tax を要素に割り振る（API §3 の 2 と 4、決定 D11）。
+def _allocate_computed(computed, amounts, values):
+    """計算値 T0 を要素に割り振る（API §3 の 2 の手順 2〜4）。
 
-    amounts は要素の金額、values は手順 1 で求めた要素ごとの端数処理前の税額。
-    どちらも優先の順（仕入は入力の順、売上は税区分コードの順）で渡す。
+    金額が 0円でない要素が 1 つ以上あることを前提とする。
     """
-    # 金額が 0円でない要素の番号。n はその数。
     nonzero = [i for i, amount in enumerate(amounts) if amount != 0]
-    n = len(nonzero)
-
-    # 手順 5：すべての要素が 0円のとき。
-    if n == 0:
-        if tax != 0:
-            raise ValueError("すべての要素が 0円なのに、税額が 0円でない")
-        return [0 for _ in amounts]
 
     # 手順 2：符号を決める。
-    reverse = tax < 0 or (tax == 0 and amounts[nonzero[0]] < 0)
+    reverse = computed < 0 or (computed == 0 and amounts[nonzero[0]] < 0)
     if reverse:
-        tax = -tax
+        computed = -computed
         values = [-value for value in values]
 
     # 手順 3：床関数で丸め、小数部分を求める。
     shares = [math.floor(value) for value in values]
     fractions = [value - share for value, share in zip(values, shares)]
 
-    # 手順 4：差 d を配る。divmod の商は床関数、余りは 0 以上 n 未満。
-    difference = tax - sum(shares)
-    quotient, remainder = divmod(difference, n)
-    for i in nonzero:
-        shares[i] += quotient
+    # 手順 4：差を、小数部分の大きいものから順に 1円ずつ足す。
+    difference = computed - sum(shares)
+    assert 0 <= difference <= len(nonzero)
     by_fraction = sorted(nonzero, key=lambda i: (-fractions[i], i))
-    for i in by_fraction[:remainder]:
+    for i in by_fraction[:difference]:
         shares[i] += 1
 
-    # 手順 5：金額が 0円の要素は、値も配る額も 0円なので 0円のまま。
+    # 手順 2 の最後：結果の符号を戻す。
     return [-share for share in shares] if reverse else shares
+
+
+def _allocate_difference(difference, amounts):
+    """記載された税額との差 E を、金額の絶対値の比で割り振る（API §3 の 2 の手順 5）。"""
+    weights = [abs(amount) for amount in amounts]
+    exact = [Fraction(abs(difference) * weight, sum(weights)) for weight in weights]
+    shares = [math.floor(value) for value in exact]
+    # 解釈：ここの「小数部分」は、手順 3 の値ではなく、E を比で分けた値の小数部分。
+    fractions = [value - share for value, share in zip(exact, shares)]
+    leftover = abs(difference) - sum(shares)
+    by_fraction = sorted(range(len(amounts)), key=lambda i: (-fractions[i], i))
+    for i in by_fraction[:leftover]:
+        shares[i] += 1
+    return [-share for share in shares] if difference < 0 else shares
+
+
+def _allocate(tax, computed, amounts, values):
+    """確定した税額 T（tax）を要素に割り振る（API §3 の 2 と 4、決定 D11）。
+
+    computed は計算値 T0。amounts は要素の金額、values は手順 1 で求めた要素ごとの
+    端数処理前の税額。どちらも優先の順（仕入は入力の順、売上は税区分コードの順）で渡す。
+    """
+    # 手順 6：すべての要素が 0円のとき。
+    if all(amount == 0 for amount in amounts):
+        if tax != 0:
+            raise ValueError("すべての要素が 0円なのに、税額が 0円でない")
+        return [0 for _ in amounts]
+
+    shares = _allocate_computed(computed, amounts, values)
+    if tax != computed:
+        extra = _allocate_difference(tax - computed, amounts)
+        shares = [share + e for share, e in zip(shares, extra)]
+    # 金額が 0円の要素は、どちらの割り振りでも 0円になる。
+    return shares
 
 
 # ---------------------------------------------------------------------------
@@ -301,7 +324,7 @@ def sales_tax(lines, inclusive, rounding="down"):
         by_rate[rate] = {"amount": rate_amount, "tax": rate_tax}
         # 3. 税区分ごとの端数処理前の税額から割り振る。
         values = [_tax_before_rounding(a, rate, inclusive) for a in amounts]
-        for category, share in zip(categories, _allocate(rate_tax, amounts, values)):
+        for category, share in zip(categories, _allocate(rate_tax, rate_tax, amounts, values)):
             by_category[category]["tax"] = share
 
     total_tax = sum(entry["tax"] for entry in by_rate.values())
@@ -330,8 +353,7 @@ def _check_purchase_line(line, inclusive):
 
     _check_code(credit, CREDITS, "credit")
     _check_date(line.get("purchase_date"), "purchase_date")
-    # 解釈：2019-10-01 より前の purchase_date を ValueError にするのは §2.1 と §2.3 だけと
-    # 読み、ここでは確かめない。
+    # 税率と日付が合うか、2019-10-01 より前でないかは、ここでは確かめない（API §2.6）。
     if not inclusive and credit != "invoice":
         raise ValueError("税抜の請求書では、課税仕入れは「適格」だけを認める（決定 D10）")
 
@@ -339,6 +361,9 @@ def _check_purchase_line(line, inclusive):
 def purchase_tax(lines, inclusive, stated_tax=None):
     """請求書 1 枚の仕入税額（API §2.6、§3、設計 §3.1・§5.3）。"""
     _check_flag(inclusive, "inclusive")
+    # stated_tax は None か dict だけ。0 や空の文字列を「記載なし」とみなさない。
+    if stated_tax is not None and not isinstance(stated_tax, dict):
+        raise TypeError(f"stated_tax は None か dict で渡す: {stated_tax!r}")
     if not lines:
         raise ValueError("明細が無い")
     for line in lines:
@@ -394,7 +419,8 @@ def purchase_tax(lines, inclusive, stated_tax=None):
         else:
             # 設計 §3.1：税額 × 割合。端数処理は最後に 1 回だけ切り捨て。
             # 帳簿のみは割合 100、控除不可は 0。
-            group_tax = _round(full_tax * Fraction(ratio, 100), "down")
+            computed = _round(full_tax * Fraction(ratio, 100), "down")
+            group_tax = computed
             if credit == "transitional" and ratio == 0:
                 warnings.append(f"{rate}%：経過措置の控除割合が 0 の仕入れがある")
 
@@ -402,7 +428,9 @@ def purchase_tax(lines, inclusive, stated_tax=None):
         values = [
             _tax_before_rounding(a, rate, inclusive) * Fraction(ratio, 100) for a in amounts
         ]
-        for i, share in zip(members[key], _allocate(group_tax, amounts, values)):
+        for i, share in zip(
+            members[key], _allocate(group_tax, computed, amounts, values)
+        ):
             line_tax[i] = share
         groups.append(
             {
