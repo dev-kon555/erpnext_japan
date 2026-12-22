@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Frappe アプリを空のサイトに入れて、実機の確認（tests/erpnext/check_setup.py）を行う。
 # 検証環境（erpnext-japan-dev）とは別の一時的な環境を作り、終わったら消す。ポートは公開しない。
+# 名前が固定なので、同時に 2 つは動かせない。
 # 使い方: deploy/dev/app-check.sh   （先に setup.sh でイメージ erpnext-japan-dev:16.60.0 を作っておく）
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -12,7 +13,11 @@ DB_ROOT_PASSWORD=$(openssl rand -hex 16)
 export ADMIN_PASSWORD DB_ROOT_PASSWORD
 WORK=$(mktemp -d)
 COMPOSE=(docker compose -p erpnext-japan-app-check -f "${WORK}/compose.yaml")
-cleanup() { "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "${WORK}"; }
+cleanup() {
+  "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+  docker image rm "${IMAGE}" >/dev/null 2>&1 || true
+  rm -rf "${WORK}"
+}
 
 # 使うのは db・redis・サイト作成・backend だけ。イメージと入れるアプリだけを替える。
 sed -e "s/image: erpnext-japan-dev:16.60.0/image: ${IMAGE}/" \

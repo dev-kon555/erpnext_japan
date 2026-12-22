@@ -42,6 +42,23 @@ ERPNext では、最上位の科目に親は無く、root_type を持つ。7100�
 | 8400 | 特別損失 | Expense |
 | 9000 | 法人税等 | Expense |
 
+### 1.2 会社の既定の科目
+
+会社（Company）に設定する。空にする項目は決定記録 C9 に書く。
+
+| 項目 | 科目コード | 科目 |
+|---|---|---|
+| `default_receivable_account` | 1131 | 売掛金 |
+| `default_payable_account` | 2111 | 買掛金 |
+| `default_cash_account` | 1110 | 現金 |
+| `default_bank_account` | 1121 | 普通預金 |
+| `default_income_account` | 4100 | 売上高 |
+| `default_expense_account` | 5110 | 仕入高 |
+| `round_off_account` | 7540 | 端数調整 |
+| `accumulated_depreciation_account` | 1518 | 減価償却累計額 |
+| `depreciation_expense_account` | 6170 | 減価償却費 |
+| `capital_work_in_progress_account` | 1517 | 建設仮勘定 |
+
 ## 2. 科目一覧
 
 「税」欄は税区分の既定値。「—」は既定値を置かない科目（多くは貸借対照表の科目）。資産の科目の既定値は取得（借方）の仕訳だけに使い、売却・除却・振替には使わない。「—」の資産の科目を手入力の仕訳で取得に使うときは、税区分の入力を必須にする。ERPNext の account_type は、その機能に結びつく科目だけ書く。
@@ -258,4 +275,4 @@ ERPNext 標準の損益計算書は「Profit for the year」だけで、営業�
 - **建設仮勘定の別の処理**：目的物の全部の引渡しを受けた課税期間に、まとめて課税仕入れとする処理も認められる（No.6483）。v0.1 では、原則の都度の処理だけを扱う。
 - **居住用の賃貸建物**：取得の仕入税額控除に制限があるかを、国税庁の資料で確かめていない。建物（1510）の既定値 P10 は事務所・店舗・工場を想定している。居住用の賃貸建物を取得するときは、個別に確認する。
 - **ERPNext の account_type の選び方**：Tax 型の科目を税率ごとに分けた場合に、ERPNext の帳票（GST 等の地域機能は日本に無い）でどう集計できるかは、実装の単位で確かめる。
-- **段階利益の帳票**：標準の Financial Statements で表現できるか、独自帳票が要るかは未確認。
+- **段階利益の帳票**：標準の Financial Statements で表現できるか、独自帳票が要るかは未確認。標準の Financial Report Template は、科目の Account Category で集計する。この科目表には Account Category を付けていないので、そのままでは金額が入らない見込み（未確認）。

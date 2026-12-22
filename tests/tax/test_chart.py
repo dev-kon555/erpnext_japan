@@ -69,9 +69,25 @@ def test_categories_are_known():
     assert {row["tax_category"] for row in chart.accounts()} <= known
 
 
-def test_company_defaults_are_ledgers():
-    ledgers = {row["code"] for row in chart.accounts() if not row["is_group"]}
-    assert set(chart.COMPANY_DEFAULTS.values()) <= ledgers
+def test_company_defaults_match_design():
+    designed = {
+        cells[0].strip("`"): (cells[1], cells[2]) for cells in table_rows("chart-of-accounts.md", r"`[a-z_]+_account`")
+    }
+    ledgers = {row["code"]: row["name"] for row in chart.accounts() if not row["is_group"]}
+    assert {field: (code, ledgers[code]) for field, code in chart.COMPANY_DEFAULTS.items()} == designed
+
+
+def test_tax_goes_to_the_right_account():
+    # 設計文書 §2.1・§2.2 の用途欄から書き写した対応
+    expected = {
+        "S10": "2150", "S08R": "2151", "S08N": "2152", "S08T": "2153", "S01F": "2154",
+        "P10": "1170", "P08R": "1171", "P08N": "1172", "P01F": "1173",
+    }  # fmt: skip
+    charged = {
+        category: [code for code, rate in rates.items() if rate]
+        for category, (_, rates) in chart.item_tax_templates().items()
+    }
+    assert {category: codes[0] for category, codes in charged.items() if codes} == expected
 
 
 def test_item_tax_templates_match_design():

@@ -12,6 +12,8 @@ after_migrate = "erpnext_japan.accounting.setup.create_fields"
 doc_events = {
     "Company": {
         "before_insert": "erpnext_japan.accounting.setup.before_company_insert",
+        "before_validate": "erpnext_japan.accounting.setup.clear_marker",
+        "after_insert": "erpnext_japan.accounting.setup.after_company_insert",
         "on_update": "erpnext_japan.accounting.setup.on_company_update",
     }
 }
@@ -19,5 +21,6 @@ doc_events = {
 override_whitelisted_methods = {
     "erpnext.accounts.doctype.account.chart_of_accounts.chart_of_accounts.get_charts_for_country": (
         "erpnext_japan.accounting.setup.get_charts_for_country"
-    )
+    ),
+    "erpnext.accounts.utils.get_coa": "erpnext_japan.accounting.setup.get_coa",
 }
