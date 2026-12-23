@@ -117,15 +117,19 @@ for number, kind in enumerate(("標準", "飲食料品", "新聞（定期購読�
         item_group=frappe.db.get_value("Item Group", {"is_group": 0}), stock_uom=frappe.db.get_value("UOM", {}),
         is_stock_item=0,
     ).insert().name
+BUY_LINE = {
+    "P10": ("標準", "2026-12-01"), "P08R": ("飲食料品", "2026-12-01"), "P08N": ("新聞（定期購読）", "2026-12-01"),
+    "P01F": ("飲食料品", "2027-04-10"), "PNT": ("標準", None), "POUT": ("標準", None), "PRC": ("標準", None),
+}
 SALE_LINE = {
     "S10": ("標準", "2026-12-01"), "S08R": ("飲食料品", "2026-12-01"), "S08N": ("新聞（定期購読）", "2026-12-01"),
     "S08T": ("飲食料品", "2027-04-10"), "S01F": ("飲食料品", "2027-04-10"),
     "SEX": ("標準", "2026-12-01"), "SNT": ("標準", "2026-12-01"), "SOUT": ("標準", "2026-12-01"),
 }
-supplier = frappe.get_doc(doctype="Supplier", supplier_name="架空仕入先").insert().name
+supplier = frappe.get_doc(doctype="Supplier", supplier_name="架空仕入先", tax_id="T1234567890123").insert().name
 
 
-def invoice(doctype, lines, title):
+def invoice(doctype, lines, title, stated=None):
     doc = frappe.new_doc(doctype)
     doc.company = COMPANY
     doc.update({"customer": customer} if doctype == "Sales Invoice" else {"supplier": supplier, "bill_no": title})
@@ -135,7 +139,13 @@ def invoice(doctype, lines, title):
         if doctype == "Sales Invoice":
             kind, day = SALE_LINE[category]
             row |= {"item_code": kinds[kind], "jp_delivery_date": day}
+        else:
+            kind, day = BUY_LINE[category]
+            row |= {"item_code": kinds[kind], "jp_purchase_date": day}
         doc.append("items", row)
+    if doctype == "Purchase Invoice" and stated:
+        for rate, tax in stated.items():
+            doc.append("jp_stated_taxes", {"rate": str(rate), "tax": tax})
     doc.taxes_and_charges = frappe.db.get_value(
         doctype.replace("Invoice", "Taxes and Charges Template"), {"company": COMPANY, "title": title}
     )
@@ -156,10 +166,10 @@ check("売上（外税）", (taxes, doc.grand_total),
 check("売掛金と売上高に計上", (doc.debit_to, doc.items[0].income_account), (account("1131"), account("4100")))
 doc, taxes = invoice("Sales Invoice", [("S10", 1100), ("S08R", 1080), ("S01F", 1010), ("SNT", 500)], "消費税・売上（内税）")
 check("売上（内税）", (taxes, doc.grand_total), ({"2150": 100, "2151": 80, "2154": 10}, 3690))
-purchases = [("P10", 1000), ("P08R", 2000), ("P08N", 3000), ("P01F", 4000), ("PNT", 1000), ("POUT", 1000),
-             ("PIMP", 1000), ("PRC", 1000)]
-doc, taxes = invoice("Purchase Invoice", purchases, "消費税・仕入（外税）")
-check("仕入（外税）", (taxes, doc.grand_total), ({"1170": 100, "1171": 160, "1172": 240, "1173": 40}, 14540))
+# 税抜の仕入請求書は「適格」で記載された税額があるものだけ（D10）。PIMP は仕入請求書では扱わない（D13）
+purchases = [("P10", 1000), ("P08R", 2000), ("P08N", 3000), ("P01F", 4000), ("PNT", 1000), ("POUT", 1000), ("PRC", 1000)]
+doc, taxes = invoice("Purchase Invoice", purchases, "消費税・仕入（外税）", stated={10: 100, 8: 400, 1: 40})
+check("仕入（外税）", (taxes, doc.grand_total), ({"1170": 100, "1171": 160, "1172": 240, "1173": 40}, 13540))
 check("買掛金と仕入高に計上", (doc.credit_to, doc.items[0].expense_account), (account("2111"), account("5110")))
 
 # 6. 使えない場面と、ほかの科目表への影響

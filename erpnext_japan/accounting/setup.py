@@ -70,6 +70,59 @@ def create_fields():
                     "description": "税率はこの日で決まる。納品書から作った明細は納品書の日付を引き継ぐ",
                 }
             ],
+            # 以下は仕入請求書の消費税（erpnext_japan/tax/purchase_invoice.py）
+            "Supplier": [
+                {
+                    "fieldname": "jp_overseas",
+                    "fieldtype": "Check",
+                    "module": "ERPNext Japan",
+                    "label": "国外の仕入先（消費税）",
+                    "insert_after": "tax_id",
+                    "description": "国内の仕入先は、登録番号（税番号に T＋13 桁）があれば「適格」、無ければ「経過措置」が控除区分の既定値になる。国外は既定値なし",
+                }
+            ],
+            "Purchase Invoice Item": [
+                {
+                    "fieldname": "jp_purchase_date",
+                    "fieldtype": "Date",
+                    "module": "ERPNext Japan",
+                    "label": "仕入日",
+                    "insert_after": "item_name",
+                    "in_list_view": 1,
+                    "columns": 1,
+                    "description": "課税仕入れを行った日。税率の確認と経過措置の割合はこの日で決まる",
+                },
+                {
+                    "fieldname": "jp_credit",
+                    "fieldtype": "Select",
+                    "module": "ERPNext Japan",
+                    "label": "控除区分",
+                    "options": "\n適格\n経過措置\n帳簿のみ\n控除不可",
+                    "insert_after": "jp_purchase_date",
+                    "description": "空なら仕入先から決める。課税仕入れ以外（PNT・POUT・PRC）では空にする",
+                },
+                {
+                    "fieldname": "jp_credit_note",
+                    "fieldtype": "Data",
+                    "module": "ERPNext Japan",
+                    "label": "控除の摘要",
+                    "read_only": 1,
+                    "insert_after": "jp_credit",
+                    "description": "経過措置の明細に「70%控除対象」などを自動で記す",
+                },
+            ],
+            "Purchase Invoice": [
+                {
+                    "fieldname": "jp_stated_taxes",
+                    "fieldtype": "Table",
+                    "module": "ERPNext Japan",
+                    "label": "請求書に記載された消費税額",
+                    "options": "JP Stated Tax",
+                    "insert_after": "taxes",
+                    "no_copy": 1,  # 返品に正の税額が写らないように（返品では返還インボイスの額を負で入力する）
+                    "description": "適格請求書に書かれた税率ごとの税額。あればその額を仮払消費税にする（記載の無い簡易インボイスは空）",
+                }
+            ],
             "Company": [
                 {
                     "fieldname": "jp_tax_rounding",
@@ -146,7 +199,7 @@ def on_company_update(company, method=None):
     company.reload()
     frappe.msgprint(
         "日本向けの勘定科目表と税テンプレートを登録した。開発中のため、実際の請求にはまだ使えない"
-        "（仕入請求書の経過措置と記載税額、適格請求書の印刷書式が、まだ組み込まれていない）。",
+        "（適格請求書の印刷書式と、月次締めでの確認が、まだ組み込まれていない）。",
         title="ERPNext Japan",
         indicator="orange",
     )
