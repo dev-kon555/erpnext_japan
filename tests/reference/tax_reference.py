@@ -501,3 +501,86 @@ def tax_account(category, credit=None):
     if category in PURCHASE_NO_TAX:
         return None
     return SALES_ACCOUNT[category]
+
+
+# 月次締めでの確認（API §2.8、設計 §5.5・§3.1、決定 D18）。
+# 課税売上高に入れる売上の税区分（輸出免税 SEX を含む）。SNT は非課税売上高。SOUT はどちらにも入れない。
+TAXABLE_SALES_CATEGORIES = ("S10", "S08R", "S08N", "S08T", "S01F", "SEX")
+EXEMPT_SALES_CATEGORY = "SNT"
+# 12 か月換算の課税売上高の基準（API §2.8）。これを「超える」と警告。
+ANNUAL_SALES_LIMIT = 500_000_000
+# 一の免税事業者等からの仕入れの上限額（設計 §3.1）。
+TRANSITIONAL_CAP_CHANGE_DAY = datetime.date(2026, 10, 1)
+TRANSITIONAL_CAP_NEW = 100_000_000  # 2026-10-01 以後に開始した事業年度
+TRANSITIONAL_CAP_OLD = 1_000_000_000  # それより前に開始した事業年度
+
+
+def monthly_tax_check(sales_totals, months, fiscal_year_start, transitional_totals):
+    """月次締めでの確認（API §2.8）。警告を返すだけで、締めは止めない。"""
+    # 解釈：sales_totals・transitional_totals が dict でなければ TypeError（API に定めは無い）。
+    if not isinstance(sales_totals, dict):
+        raise TypeError(f"sales_totals は dict で渡す: {sales_totals!r}")
+    if not isinstance(transitional_totals, dict):
+        raise TypeError(f"transitional_totals は dict で渡す: {transitional_totals!r}")
+
+    for category, amount in sales_totals.items():
+        _check_code(category, tuple(SALES_RATE), "sales_totals の税区分")
+        _check_amount(amount, f"sales_totals[{category}]")
+
+    # months：1〜12 の整数。bool を含め int でなければ TypeError、範囲外は ValueError。
+    if isinstance(months, bool) or not isinstance(months, int):
+        raise TypeError(f"months は整数で渡す: {months!r}")
+    if not 1 <= months <= 12:
+        raise ValueError(f"months は 1〜12: {months}")
+
+    _check_date(fiscal_year_start, "fiscal_year_start")
+
+    for supplier, amount in transitional_totals.items():
+        if not isinstance(supplier, str) or supplier == "":
+            raise ValueError(f"仕入先は空でない文字列で渡す: {supplier!r}")
+        _check_amount(amount, f"transitional_totals[{supplier}]")
+
+    taxable_sales = sum(sales_totals.get(c, 0) for c in TAXABLE_SALES_CATEGORIES)
+    exempt_sales = sales_totals.get(EXEMPT_SALES_CATEGORY, 0)
+    warnings = []
+
+    # 課税売上割合 95% 以上か。割り算をせず、整数で比べる。分母が 0円以下なら None。
+    denominator = taxable_sales + exempt_sales
+    if denominator <= 0:
+        ratio_at_least_95 = None
+    else:
+        ratio_at_least_95 = taxable_sales * 100 >= denominator * 95
+        if not ratio_at_least_95:
+            warnings.append(
+                f"課税売上割合が 95% 未満（課税売上高 {taxable_sales}円、分母 {denominator}円）"
+            )
+
+    # 12 か月換算：課税売上高 × 12 ÷ months の床関数。
+    annualized = taxable_sales * 12 // months
+    over_500m = annualized > ANNUAL_SALES_LIMIT
+    if over_500m:
+        warnings.append(f"課税売上高（12か月換算）が 5億円を超える: {annualized}円")
+
+    cap = (
+        TRANSITIONAL_CAP_NEW
+        if fiscal_year_start >= TRANSITIONAL_CAP_CHANGE_DAY
+        else TRANSITIONAL_CAP_OLD
+    )
+    # 解釈：「名前の昇順」は Python の文字列の比較（Unicode のコードポイント順）で並べる。
+    suppliers_over_cap = sorted(s for s, amount in transitional_totals.items() if amount > cap)
+    for supplier in suppliers_over_cap:
+        warnings.append(
+            f"免税事業者等からの仕入れの累計が上限額 {cap}円を超える: {supplier}"
+            f"（{transitional_totals[supplier]}円）"
+        )
+
+    return {
+        "taxable_sales": taxable_sales,
+        "exempt_sales": exempt_sales,
+        "ratio_at_least_95": ratio_at_least_95,
+        "annualized_taxable_sales": annualized,
+        "over_500m": over_500m,
+        "transitional_cap": cap,
+        "suppliers_over_cap": suppliers_over_cap,
+        "warnings": warnings,
+    }

@@ -149,3 +149,13 @@ GOOD = {"category": "P10", "amount": 1100, "credit": "books", "purchase_date": d
 )
 def test_edge_inputs(name, args):
     same(name, *args)
+
+
+def test_monthly_random():
+    rng = random.Random(20261228)
+    names = ["甲商店", "乙商店", "Alpha", "beta", "あ"]
+    starts = [date(2025, 4, 1), date(2026, 9, 30), date(2026, 10, 1), date(2027, 4, 1)]
+    for _ in range(CASES):
+        sales = {c: rng.choice([rng.randint(-10**6, 10**9), rng.randint(0, 10**10), 0]) for c in rng.sample(SALES, rng.randint(0, 8))}
+        transitional = {n: rng.choice([10**8, 10**8 + 1, 10**9, 10**9 + 1, rng.randint(0, 2 * 10**9)]) for n in rng.sample(names, rng.randint(0, 5))}
+        same("monthly_tax_check", sales, rng.choice([1, 5, 7, 12, 0, 13, True]), rng.choice(starts), transitional)
