@@ -78,16 +78,20 @@ def _check_stated(doc):
 
 
 def _check_receipt_cost(doc, item, credit, day):
-    """受領書から作った在庫品で、控除できない分があると、受領書の評価額に入らない（D13 の 10）。"""
-    if not item.get("purchase_receipt") or doc.update_stock:
+    """在庫を更新しない請求書の在庫品・固定資産で、控除できない分があると、取得価額に入らない（D13 の 10）。
+
+    受領書が先でも後でも、評価額は受領書（標準の計算）で決まり、請求書の本体額との差は受領済未請求に残る。
+    """
+    if doc.update_stock or not item.item_code:
         return
-    if not cint(frappe.db.get_value("Item", item.item_code, "is_stock_item", cache=True)):
+    stock, asset = frappe.db.get_value("Item", item.item_code, ["is_stock_item", "is_fixed_asset"], cache=True) or (0, 0)
+    if not (cint(stock) or cint(asset)):
         return
     partial = credit == "none" or (credit == "transitional" and core.transitional_ratio(day) < 100)
     if partial and not cint(frappe.db.get_single_value("Buying Settings", "set_landed_cost_based_on_purchase_invoice_rate")):
         _row_error(
             item,
-            "受領書から作った在庫品で、控除できない消費税を在庫の取得価額に入れられない。"
+            "在庫を更新しない請求書の在庫品・固定資産で、控除できない消費税を取得価額に入れられない。"
             "請求書で在庫を受け入れる（在庫の更新）か、購買設定の「Set Landed Cost Based on Purchase Invoice Rate」を有効にする（D13）",
         )
 
@@ -300,15 +304,17 @@ class JapanPurchaseTaxes(calculate_taxes_and_totals):
             )
         stated = {cint(row.rate): _yen(row.tax, "記載された税額") for row in self.doc.get(STATED_FIELD) or []}
         for rate, tax in stated.items():
-            total = sum(
+            amounts = [
                 line["amount"]
                 for line in lines
                 if line["credit"] == "invoice" and core.PURCHASE_RATES.get(line["category"]) == rate
-            )
-            if tax * total < 0:
+            ]
+            total = sum(amounts)
+            # 「適格」の明細が無い税率は core が止める。明細があって合計が 0円なら、0円でない税額は誤り
+            if tax * total < 0 or (amounts and tax and not total):
                 # 返品に元の請求書の正の税額をそのまま入れると、仮払消費税が逆符号になる
                 frappe.throw(
-                    f"記載された税額（{rate}%）の符号が、その税率の「適格」の明細の金額の合計と逆になっている"
+                    f"記載された税額（{rate}%）が、その税率の「適格」の明細の金額の合計と符号が逆か、合計が 0円なのに 0円でない"
                     "（返品では、返還インボイスの税額を負の値で入力する）",
                     title="消費税",
                 )

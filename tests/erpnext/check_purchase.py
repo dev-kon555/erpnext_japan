@@ -243,10 +243,38 @@ def receipt_invoice(party):
     return pi
 
 
-fails("受領書からの在庫品で控除できない分がある（経過措置）", lambda: receipt_invoice(UNREG), "在庫の取得価額")
+fails("受領書からの在庫品で控除できない分がある（経過措置）", lambda: receipt_invoice(UNREG), "取得価額")
 frappe.db.set_single_value("Buying Settings", "set_landed_cost_based_on_purchase_invoice_rate", 1)
-check("購買設定を有効にすれば受け付ける", tax_by_number(receipt_invoice(UNREG)), {"1176": 52})
+pi = receipt_invoice(UNREG)
+pi.submit()
+check("購買設定を有効にすれば受け付ける", tax_by_number(pi), {"1176": 52})
+pr_name = pi.items[0].purchase_receipt
+check("受領書の明細に請求書との差額", int(frappe.db.get_value("Purchase Receipt Item", pi.items[0].pr_detail,
+                                                       "amount_difference_with_purchase_invoice")), -52)
+# 評価額の付け直しは ERPNext の裏の処理（Repost Item Valuation）で行う。確認ではその場で実行する。
+# repost_entries はここまでの変更を commit する（一時的なサイトなので問題ない。同じサイトで再実行はできない）
+from erpnext.stock.doctype.repost_item_valuation.repost_item_valuation import repost_entries  # noqa: E402
+
+repost_entries()
+value = frappe.db.sql("select sum(stock_value_difference) from `tabStock Ledger Entry` where voucher_no=%s and is_cancelled=0", pr_name)[0][0]
+check("控除できない分が在庫の評価額に入る（1,010 − 52）", int(value), 958)
+# この科目表の会社は継続記録法を使わない（期末の棚卸高で売上原価を出す）。請求書の仕入高に本体額が入る
+expense = frappe.db.sql("select sum(debit - credit) from `tabGL Entry` where voucher_no=%s and account=%s and is_cancelled=0",
+                        (pi.name, pi.items[0].expense_account))[0][0]
+check("仕入高は本体額（控除できない分を含む）", int(expense), 958)
 frappe.db.set_single_value("Buying Settings", "set_landed_cost_based_on_purchase_invoice_rate", 0)
+
+
+def invoice_first():
+    # 受領書の無い在庫品を、在庫を更新しない請求書で先に計上する経路
+    doc = frappe.get_doc(doctype="Purchase Invoice", company=COMPANY, supplier=UNREG, posting_date=POSTING,
+                         set_posting_time=1, bill_no=f"架空-先請求-{next(SEQ)}", due_date=POSTING, taxes_and_charges=tax_template(True))
+    doc.append("items", {"item_code": stock_item, "qty": 1, "rate": 1010, "jp_purchase_date": D})
+    doc.insert()
+
+
+fails("受領書より先の請求書の在庫品で控除できない分がある", invoice_first, "取得価額")
+fails("合計 0円の税率に記載税額", lambda: invoice(REG, [(STD, 1, 1100, D), (STD, 1, -1100, D)], stated={10: 5}), "0円")
 fails("税抜で経過措置なら内税のひな型を案内", lambda: invoice(UNREG, [(STD, 1, 1000, D)], inclusive=False), "内税")
 
 # ---- 6. 返品 ---------------------------------------------------------------------
