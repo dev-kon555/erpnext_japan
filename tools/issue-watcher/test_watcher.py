@@ -63,8 +63,14 @@ def test_edited_comment_skipped():
     assert d(comment("dev-kon555", "## 指示", updated="2026-12-23T10:05:00Z")) == "skip"
 
 
-def test_pr_comment_skipped():
-    assert d(comment("dev-kon555", "## 指示"), is_pr=True) == "skip"
+def test_pr_conversation_comment_wakes_like_issue_comment():
+    assert d(comment("erpdev-kon555", "## 指示（うみ）", app="meta-muse-ai"), is_pr=True) == "would_wake"
+    assert d(comment("stranger", "## 指示"), is_pr=True) == "skip"
+    assert d(comment("erpdev-kon555", "## 指示"), is_pr=True) == "skip"
+
+
+def test_new_pr_body_skipped():
+    assert d(issue("dev-kon555", "指示: 何か"), kind="issue", is_pr=True) == "skip"
 
 
 def test_processed_skipped():
