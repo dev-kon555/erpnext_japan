@@ -228,6 +228,27 @@ pi.insert()
 check("受領書の日付を引き継ぐ", str(pi.items[0].jp_purchase_date), "2026-12-10")
 check("受領書から作った請求書の税額（食品 8%、1,010×8/108）", tax_by_number(pi), {"1171": 74})
 
+
+def receipt_invoice(party):
+    pr = frappe.get_doc(doctype="Purchase Receipt", company=COMPANY, supplier=party, posting_date="2026-12-10",
+                        set_posting_time=1, currency="JPY")
+    pr.append("items", {"item_code": stock_item, "qty": 1, "rate": 1010,
+                        "warehouse": frappe.db.get_value("Warehouse", {"company": COMPANY, "is_group": 0})})
+    pr.insert()
+    pr.submit()
+    pi = make_purchase_invoice(pr.name)
+    pi.posting_date, pi.set_posting_time, pi.due_date, pi.bill_no = "2026-12-20", 1, "2026-12-20", f"架空-受領-{next(SEQ)}"
+    pi.taxes_and_charges, pi.taxes = tax_template(True), []
+    pi.insert()
+    return pi
+
+
+fails("受領書からの在庫品で控除できない分がある（経過措置）", lambda: receipt_invoice(UNREG), "在庫の取得価額")
+frappe.db.set_single_value("Buying Settings", "set_landed_cost_based_on_purchase_invoice_rate", 1)
+check("購買設定を有効にすれば受け付ける", tax_by_number(receipt_invoice(UNREG)), {"1176": 52})
+frappe.db.set_single_value("Buying Settings", "set_landed_cost_based_on_purchase_invoice_rate", 0)
+fails("税抜で経過措置なら内税のひな型を案内", lambda: invoice(UNREG, [(STD, 1, 1000, D)], inclusive=False), "内税")
+
 # ---- 6. 返品 ---------------------------------------------------------------------
 orig = invoice(UNREG, [(STD, 1, 110000, D), (FOOD, 1, 10800, D)])
 ret = make_return_doc("Purchase Invoice", orig.name)
@@ -237,6 +258,27 @@ ret.submit()
 check("返品：税区分・控除区分を引き継ぐ", [(d.item_tax_template, d.jp_credit) for d in ret.items],
       [(d.item_tax_template, d.jp_credit) for d in orig.items])
 check("返品：元と逆符号", tax_by_number(ret), {k: -v for k, v in tax_by_number(orig).items()})
+
+# 適格で記載税額のある請求書の返品：記載税額は写さない（正の値のまま使うと仮払消費税が逆符号になる）
+reg_orig = invoice(REG, [(STD, 1, 1000, D), (FOOD, 1, 1080, D)], stated={10: 90, 8: 80})
+
+
+def reg_return(stated=None):
+    ret = make_return_doc("Purchase Invoice", reg_orig.name)
+    ret.posting_date, ret.set_posting_time, ret.bill_no = POSTING, 1, f"架空-返品-{next(SEQ)}"
+    for rate, tax in (stated or {}).items():
+        ret.append("jp_stated_taxes", {"rate": str(rate), "tax": tax})
+    ret.insert()
+    return ret
+
+
+ret = reg_return()
+check("返品に記載税額は写らない", len(ret.jp_stated_taxes), 0)
+check("記載税額の無い返品は計算した税額（負）", tax_by_number(ret), {"1170": -90, "1171": -80})
+fails("返品の記載税額が正（符号が逆）", lambda: reg_return({10: 90}), "符号")
+ret = reg_return({10: -91, 8: -80})
+check("返品の記載税額（負）を使う", tax_by_number(ret), {"1170": -91, "1171": -80})
+fails("通常の請求書で記載税額が負（符号が逆）", lambda: invoice(REG, [(STD, 1, 1100, D)], stated={10: -100}), "符号")
 
 
 def changed_return():
@@ -297,7 +339,8 @@ for case in range(CASES):
     if invoice_rates and (not inclusive or rng.random() < 0.5):
         base = {r: sum(line["amount"] for line in lines if line.get("credit") == "invoice" and RATES[line["category"]] == r)
                 for r in invoice_rates}
-        stated = {r: (amount * r // (100 + r) if inclusive else amount * r // 100) + rng.choice([0, 0, 1, -1])
+        # 記載税額は計算値から ±1円ずらす。金額が正なのに負の税額を書いた請求書は無いので 0 で止める
+        stated = {r: max(0, (amount * r // (100 + r) if inclusive else amount * r // 100) + rng.choice([0, 0, 1, -1]))
                   for r, amount in base.items()}
     if not inclusive and (not stated or any(line.get("credit") not in (None, "invoice") for line in lines)):
         continue

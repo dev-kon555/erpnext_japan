@@ -77,6 +77,21 @@ def _check_stated(doc):
         _yen(row.tax, f"記載された税額（{rate}%）")
 
 
+def _check_receipt_cost(doc, item, credit, day):
+    """受領書から作った在庫品で、控除できない分があると、受領書の評価額に入らない（D13 の 10）。"""
+    if not item.get("purchase_receipt") or doc.update_stock:
+        return
+    if not cint(frappe.db.get_value("Item", item.item_code, "is_stock_item", cache=True)):
+        return
+    partial = credit == "none" or (credit == "transitional" and core.transitional_ratio(day) < 100)
+    if partial and not cint(frappe.db.get_single_value("Buying Settings", "set_landed_cost_based_on_purchase_invoice_rate")):
+        _row_error(
+            item,
+            "受領書から作った在庫品で、控除できない消費税を在庫の取得価額に入れられない。"
+            "請求書で在庫を受け入れる（在庫の更新）か、購買設定の「Set Landed Cost Based on Purchase Invoice Rate」を有効にする（D13）",
+        )
+
+
 def prepare(doc):
     """保存の前に、明細の税区分と控除区分を決めて検証する。ERPNext の計算より先に動く。"""
     doc.flags.jp_prepared = True
@@ -128,6 +143,7 @@ def prepare(doc):
             item.set(NOTE_FIELD, f"{ratio}%控除対象" if ratio else "控除不可（経過措置の期間終了）")
         else:
             item.set(NOTE_FIELD, None)
+        _check_receipt_cost(doc, item, credit, day)  # 割合の日付の検査（_call）の後に置く
 
 
 def _check_category(doc, item, category, day):
@@ -283,10 +299,24 @@ class JapanPurchaseTaxes(calculate_taxes_and_totals):
                 }
             )
         stated = {cint(row.rate): _yen(row.tax, "記載された税額") for row in self.doc.get(STATED_FIELD) or []}
+        for rate, tax in stated.items():
+            total = sum(
+                line["amount"]
+                for line in lines
+                if line["credit"] == "invoice" and core.PURCHASE_RATES.get(line["category"]) == rate
+            )
+            if tax * total < 0:
+                # 返品に元の請求書の正の税額をそのまま入れると、仮払消費税が逆符号になる
+                frappe.throw(
+                    f"記載された税額（{rate}%）の符号が、その税率の「適格」の明細の金額の合計と逆になっている"
+                    "（返品では、返還インボイスの税額を負の値で入力する）",
+                    title="消費税",
+                )
         try:
             result = core.purchase_tax(lines, self.jp_inclusive, stated or None)
         except (TypeError, ValueError) as error:
-            frappe.throw(f"消費税を計算できない：{error}", title="消費税")
+            hint = "" if self.jp_inclusive else "（経過措置・帳簿のみ・控除不可を含む請求書や、税額の記載が無い請求書は、ひな型「消費税・仕入（内税）」を選んで税込で入力する）"
+            frappe.throw(f"消費税を計算できない：{error}{hint}", title="消費税")
         for message in result["warnings"]:
             _warn(self.doc, message)
         for item, line, share in zip(self._items, self.jp_lines, result["lines"], strict=True):

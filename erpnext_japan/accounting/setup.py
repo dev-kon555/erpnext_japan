@@ -119,6 +119,7 @@ def create_fields():
                     "label": "請求書に記載された消費税額",
                     "options": "JP Stated Tax",
                     "insert_after": "taxes",
+                    "no_copy": 1,  # 返品に正の税額が写らないように（返品では返還インボイスの額を負で入力する）
                     "description": "適格請求書に書かれた税率ごとの税額。あればその額を仮払消費税にする（記載の無い簡易インボイスは空）",
                 }
             ],
