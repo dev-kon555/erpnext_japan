@@ -209,3 +209,54 @@ def test_accounts():
     assert core.tax_account("P10", "none") is None
     assert core.tax_account("PIMP") == "1174"
     assert core.tax_account("SNT") is None
+
+
+# --- 明細への割り振り（lines、D12） ---
+
+def line_taxes(*pairs, **kw):
+    return [line["tax"] for line in sale(*pairs, **kw)["lines"]]
+
+
+def test_lines_split_category_tax_by_remainder():
+    # S10：33+33+34 = 100 → 10円。端数処理前は 3.3・3.3・3.4 → 3・3・3、残り 1円は小数部分の大きい 3 行目
+    assert line_taxes(("S10", 33), ("S10", 33), ("S10", 34)) == [3, 3, 4]
+
+
+def test_lines_tie_goes_to_earlier_line():
+    # 15+15 = 30 → 3円。1.5・1.5 → 1・1、残り 1円は先の明細
+    assert line_taxes(("S10", 15), ("S10", 15)) == [2, 1]
+
+
+def test_lines_follow_category_not_rate():
+    # §6.4：S08T 160 と S08N 199 → 税区分は 12円・16円。明細は税区分の中で割り振る
+    result = sale(("S08T", 100), ("S08N", 199), ("S08T", 60))
+    assert result["by_category"]["S08T"]["tax"] == 12
+    assert result["by_category"]["S08N"]["tax"] == 16
+    assert [line["tax"] for line in result["lines"]] == [8, 16, 4]
+
+
+def test_lines_untaxed_are_zero_and_order_kept():
+    assert line_taxes(("SNT", 500), ("S10", 1000), ("SEX", 300), ("S08R", 1000)) == [0, 100, 0, 80]
+
+
+def test_lines_inclusive():
+    # 税込 60,000（10%）を 3 行に：5,454円を割り振る
+    taxes = line_taxes(("S10", 20000), ("S10", 20000), ("S10", 20000), inclusive=True)
+    assert sum(taxes) == 5454 and sorted(taxes) == [1818, 1818, 1818]
+
+
+def test_lines_with_negative_and_zero():
+    result = sale(("S10", 1000), ("S10", -999), ("S10", 0))
+    assert result["by_category"]["S10"]["tax"] == 0
+    assert sum(line["tax"] for line in result["lines"]) == 0
+    assert result["lines"][2]["tax"] == 0
+
+
+def test_lines_sum_matches_category():
+    pairs = [("S10", 123), ("S08R", 98), ("S10", 45), ("S08R", 77), ("S08N", 11), ("S01F", 999), ("SOUT", 5)]
+    for inclusive in (False, True):
+        for rounding in ("down", "half_up", "up"):
+            result = sale(*pairs, inclusive=inclusive, rounding=rounding)
+            for category, entry in result["by_category"].items():
+                got = sum(line["tax"] for (c, _), line in zip(pairs, result["lines"]) if c == category)
+                assert got == entry["tax"]

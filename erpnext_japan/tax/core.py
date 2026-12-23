@@ -182,10 +182,11 @@ def sales_tax(lines, inclusive, rounding="down"):
     _check_code(rounding, ("down", "half_up", "up"), "端数処理")
     if not lines:
         raise ValueError("明細が無い")
-    amounts = {}
+    amounts, parsed = {}, []
     for line in lines:
         category, amount = _line(line, (*SALES_RATES, *SALES_UNTAXED))
         amounts[category] = amounts.get(category, 0) + amount
+        parsed.append((category, amount))
 
     by_category = {category: {"amount": amounts[category], "tax": 0} for category in sorted(amounts)}
     by_rate = {}
@@ -199,11 +200,22 @@ def sales_tax(lines, inclusive, rounding="down"):
         for category, share in zip(members, _allocate(tax, member_amounts, rate, inclusive), strict=True):
             by_category[category]["tax"] = share
 
+    # 税区分の税額を、その税区分の明細に割り振る（D11、同じなら入力の順で先の明細）
+    line_tax = [0] * len(parsed)
+    for category, rate in SALES_RATES.items():
+        members = [i for i, (code, _) in enumerate(parsed) if code == category]
+        if not members:
+            continue
+        shares = _allocate(by_category[category]["tax"], [parsed[i][1] for i in members], rate, inclusive)
+        for i, share in zip(members, shares, strict=True):
+            line_tax[i] = share
+
     total_tax = sum(entry["tax"] for entry in by_rate.values())
     total = sum(amounts.values())
     return {
         "by_rate": by_rate,
         "by_category": by_category,
+        "lines": [{"tax": tax} for tax in line_tax],
         "total_tax": total_tax,
         "grand_total": total if inclusive else total + total_tax,
     }
