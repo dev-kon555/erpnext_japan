@@ -6,10 +6,14 @@ app_description = "ERPNext の日本向けアプリ（作成中）"
 app_license = "gpl-3.0"
 required_apps = ["erpnext"]
 
-after_install = "erpnext_japan.accounting.setup.create_fields"
+after_install = [
+    "erpnext_japan.accounting.setup.create_fields",
+    "erpnext_japan.printing.ensure_chromium",
+]
 after_migrate = [
     "erpnext_japan.accounting.setup.create_fields",
     "erpnext_japan.accounting.setup.record_existing_tax_categories",
+    "erpnext_japan.printing.ensure_chromium",
 ]
 
 doc_events = {
