@@ -308,6 +308,18 @@ ret = reg_return({10: -91, 8: -80})
 check("返品の記載税額（負）を使う", tax_by_number(ret), {"1170": -91, "1171": -80})
 fails("通常の請求書で記載税額が負（符号が逆）", lambda: invoice(REG, [(STD, 1, 1100, D)], stated={10: -100}), "符号")
 
+# 確定時の税区分（D15）：確定後にテンプレートが変わっても、返品は元の記録で計算する
+orig3 = invoice(UNREG, [(STD, 1, 110000, D), (FOOD, 1, 10800, D)])
+check("仕入の明細に確定時の税区分を記録", [d.jp_tax_category for d in orig3.items], ["P10", "P08R"])
+P08R = template("P08R")
+frappe.db.set_value("Item Tax Template", P08R, "jp_tax_category", "P10")
+ret2 = make_return_doc("Purchase Invoice", orig3.name)
+ret2.posting_date, ret2.set_posting_time, ret2.bill_no = POSTING, 1, "架空-返品-記録"
+ret2.insert()
+check("変更の後の仕入の返品は元の区分を引き継ぐ", [d.jp_tax_category for d in ret2.items], ["P10", "P08R"])
+check("変更の後の仕入の返品の税額は元の区分で計算（8% 経過措置 1176）", tax_by_number(ret2), {"1175": -7000, "1176": -560})
+frappe.db.set_value("Item Tax Template", P08R, "jp_tax_category", "P08R")
+
 
 def changed_return():
     ret = make_return_doc("Purchase Invoice", orig2.name)

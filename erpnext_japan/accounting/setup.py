@@ -119,6 +119,15 @@ def create_fields():
                     "insert_after": "jp_credit",
                     "description": "経過措置の明細に「70%控除対象」などを自動で記す",
                 },
+                {
+                    "fieldname": "jp_tax_category",
+                    "fieldtype": "Data",
+                    "module": "ERPNext Japan",
+                    "label": "確定時の税区分",
+                    "read_only": 1,
+                    "insert_after": "item_tax_template",
+                    "description": "保存・確定のときに記録する。確定後は変わらない（D15）",
+                },
             ],
             "Purchase Invoice": [
                 {
@@ -220,26 +229,27 @@ def _check_currency(company):
 
 
 def record_existing_tax_categories():
-    """確定時の税区分の項目より前に確定した売上請求書に、税テンプレートの今の区分を一度だけ記録する（D15）。
+    """確定時の税区分の項目より前に確定・取消した請求書に、税テンプレートの今の区分を一度だけ記録する（D15）。
 
-    日本向けの科目表の会社の、確定済みで記録の無い明細だけを埋める。何度実行しても同じ結果になる。
+    日本向けの科目表の会社の、確定済み・取消済みで記録の無い明細だけを埋める。何度実行しても同じ結果になる。
     """
     companies = frappe.get_all("Company", filters={"chart_of_accounts": chart_definition.CHART_NAME}, pluck="name")
-    if not companies or not frappe.db.has_column("Sales Invoice Item", FIELD):
+    if not companies:
         return
-    rows = frappe.db.sql(
-        """
-        select item.name, template.jp_tax_category
-        from `tabSales Invoice Item` item
-        join `tabSales Invoice` invoice on invoice.name = item.parent
-        join `tabItem Tax Template` template on template.name = item.item_tax_template
-        where invoice.docstatus = 1 and invoice.company in %(companies)s
-          and ifnull(item.jp_tax_category, '') = '' and ifnull(template.jp_tax_category, '') != ''
-        """,
-        {"companies": companies},
-    )
-    for name, category in rows:
-        frappe.db.set_value("Sales Invoice Item", name, FIELD, category, update_modified=False)
+    for invoice in ("Sales Invoice", "Purchase Invoice"):
+        if not frappe.db.has_column(f"{invoice} Item", FIELD):
+            continue
+        frappe.db.sql(
+            f"""
+            update `tab{invoice} Item` item
+            join `tab{invoice}` invoice on invoice.name = item.parent
+            join `tabItem Tax Template` template on template.name = item.item_tax_template
+            set item.{FIELD} = template.{FIELD}
+            where invoice.docstatus in (1, 2) and invoice.company in %(companies)s
+              and ifnull(item.{FIELD}, '') = '' and ifnull(template.{FIELD}, '') != ''
+            """,
+            {"companies": companies},
+        )
 
 
 def setup_company(company):

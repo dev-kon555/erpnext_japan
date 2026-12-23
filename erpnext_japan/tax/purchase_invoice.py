@@ -23,6 +23,7 @@ from erpnext_japan.tax.sales_invoice import _call, _item_kind, _row_error, _temp
 DATE_FIELD = "jp_purchase_date"
 CREDIT_FIELD = "jp_credit"
 NOTE_FIELD = "jp_credit_note"
+CATEGORY_FIELD = "jp_tax_category"  # 明細の「確定時の税区分」（D15）
 STATED_FIELD = "jp_stated_taxes"
 OVERSEAS_FIELD = "jp_overseas"
 
@@ -41,9 +42,13 @@ def applies(doc):
 
 class JapanPurchaseInvoice(PurchaseInvoice):
     def validate(self):
-        if applies(self):
-            prepare(self)
-        super().validate()
+        try:
+            if applies(self):
+                prepare(self)
+            super().validate()
+        finally:
+            # 保存の検証の外では、記録ではなくテンプレートから計算する（記録が古いまま使われないように）
+            self.flags.jp_prepared = False
 
     def calculate_taxes_and_totals(self):
         if not applies(self):
@@ -124,6 +129,7 @@ def prepare(doc):
             if credit:
                 _row_error(item, f"{category} に控除区分は付けない")
             item.set(NOTE_FIELD, None)
+            item.set(CATEGORY_FIELD, category)  # 確定時の税区分（D15）
             continue
         if not item.get(DATE_FIELD) and item.get("purchase_receipt"):
             # 受領書から作った明細は、受領書の日付を引き継ぐ（tax-categories.md §5.1 の 2）
@@ -132,7 +138,7 @@ def prepare(doc):
             _row_error(item, "仕入日が無い。請求書の日付では代用しない（tax-categories.md §5.1 の 3）")
         day = getdate(item.get(DATE_FIELD))
         if linked_return:
-            _check_return_line(doc, item, category, credit, day)
+            category = _check_return_line(doc, item, category, credit, day)
         else:
             category = _check_category(doc, item, category, day)
             if not credit:
@@ -148,6 +154,7 @@ def prepare(doc):
         else:
             item.set(NOTE_FIELD, None)
         _check_receipt_cost(doc, item, credit, day)  # 割合の日付の検査（_call）の後に置く
+        item.set(CATEGORY_FIELD, category)  # 確定時の税区分。計算はこの値を使い、確定後は変わらない（D15）
 
 
 def _check_category(doc, item, category, day):
@@ -175,17 +182,22 @@ def _check_return_line(doc, item, category, credit, day):
     original = item.get("purchase_invoice_item") and frappe.db.get_value(
         "Purchase Invoice Item",
         {"name": item.purchase_invoice_item, "parent": doc.return_against},
-        ["item_tax_template", CREDIT_FIELD, DATE_FIELD],
+        ["item_tax_template", CREDIT_FIELD, DATE_FIELD, CATEGORY_FIELD],
         as_dict=True,
     )
     if not original:
         _row_error(item, f"元の請求書 {doc.return_against} の明細と紐づいていない")
-    if _template_category(original.item_tax_template, doc.company) != category:
+    # 元の確定時の税区分を引き継ぐ。元と同じテンプレートなら、その後に区分が変わっていても元の記録を使う（D15）
+    recorded = original.get(CATEGORY_FIELD) or _template_category(original.item_tax_template, doc.company)
+    if item.item_tax_template != original.item_tax_template and category != recorded:
         _row_error(item, "返品の税区分は、元の明細と同じにする（§5.2）")
     if CREDITS.get(original.get(CREDIT_FIELD) or "") != credit:
         _row_error(item, "返品の控除区分は、元の明細と同じにする（§5.2）")
     if original.get(DATE_FIELD) and getdate(original.get(DATE_FIELD)) != day:
         _row_error(item, "返品の仕入日は、元の明細と同じにする（§5.2）")
+    if recorded not in core.PURCHASE_RATES:
+        _row_error(item, f"元の明細の税区分 {recorded} は課税仕入れではない")
+    return recorded
 
 
 # ---- 2. 税額 ---------------------------------------------------------------------
@@ -222,7 +234,9 @@ class JapanPurchaseTaxes(calculate_taxes_and_totals):
     def jp_collect(self):
         lines = []
         for item in self._items:
-            category = _template_category(item.item_tax_template, self.doc.company)
+            category = (self.doc.flags.jp_prepared and item.get(CATEGORY_FIELD)) or _template_category(
+                item.item_tax_template, self.doc.company
+            )
             if not category:
                 if self.doc.flags.jp_prepared:
                     _row_error(item, "税テンプレートが無い")
