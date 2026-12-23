@@ -38,7 +38,7 @@ def test_accounts_match_design():
         for row in chart.accounts()
         if row["code"] not in chart.ROOT_TYPES
     }
-    assert len(actual) == 133
+    assert len(actual) == 135
     assert actual == designed_accounts()
 
 

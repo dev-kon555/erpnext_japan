@@ -202,7 +202,7 @@ sale([(STD, 1, 4 * 10**8, "2026-12-11")], "2026-12-11")  # 4億×12÷9 は、ほ
 result = monthly.monthly_check(COMPANY, "2026-12-31")
 check("課税売上高の 12 か月換算が 5億円を超えると警告", (result["check"]["over_500m"], any("5億円" in w for w in result["warnings"])),
       (True, True))
-purchase(UNREG[0], [(STD, 1, 10**9, "2026-12-12")], "2026-12-12")
+purchase(UNREG[0], [(STD, 1, 10**9 + 1, "2026-12-12")], "2026-12-12")  # ほかの仕入れによらず 10億円を超える
 result = monthly.monthly_check(COMPANY, "2026-12-31")
 check("事業年度が 2026-10-01 より前に始まると上限 10億円、超えた仕入先を示す",
       (result["check"]["transitional_cap"], result["check"]["suppliers_over_cap"]), (10**9, [UNREG[0]]))
