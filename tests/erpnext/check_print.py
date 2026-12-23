@@ -69,6 +69,19 @@ def invoice(rows, inclusive=False, posting=POSTING, submit=True):
     return doc
 
 
+def fails(label, attempt, words):
+    frappe.db.savepoint("fails")
+    try:
+        attempt()
+    except frappe.ValidationError as error:
+        frappe.db.rollback(save_point="fails")
+        if words not in str(error):
+            raise SystemExit(f"NG {label}：別の理由で失敗した\n  {error}") from None
+        print(f"OK {label}")
+        return
+    raise SystemExit(f"NG {label}：失敗しなかった")
+
+
 def html(doc):
     return frappe.get_print("Sales Invoice", doc.name, FORMAT, doc=doc)
 
@@ -174,6 +187,37 @@ check("変更の後の返品の税額は元の区分で計算", sorted((t.accoun
 frappe.db.set_value("Item Tax Template", T08R, "jp_tax_category", "S08R")
 frappe.db.set_value("Item Tax Template", T08N, "jp_tax_category", "S08N")
 check("テンプレートを元に戻した", (template("S08R").startswith("S08R"), template("S08N").startswith("S08N")), (True, True))
+
+
+
+def other_template_return(target):
+    ret = make_return_doc("Sales Invoice", fixed.name)
+    ret.posting_date, ret.set_posting_time = "2026-12-20", 1
+    ret.items[0].item_tax_template = target  # 元は S08R の食品
+    ret.insert()
+    return ret
+
+
+fails("返品で別のテンプレートに変えて区分が違う", lambda: other_template_return(template("S10")), "元の明細と同じ")
+frappe.db.savepoint("same_category")
+twin = frappe.copy_doc(frappe.get_doc("Item Tax Template", template("S08R")))
+twin.title = "S08R 複製（確認用）"
+twin.insert()
+check("返品で別のテンプレートでも区分が同じなら通す", [d.jp_tax_category for d in other_template_return(twin.name).items][0], "S08R")
+frappe.db.rollback(save_point="same_category")
+
+draft = invoice([(FOOD, 1, 1000, D)], submit=False)
+T08 = template("S08R")
+frappe.db.set_value("Item Tax Template", T08, "jp_tax_category", "S10")
+q = qualified_invoice(frappe.get_doc("Sales Invoice", draft.name))
+check("下書きの印刷は最後に保存した記録を使う", (table(q), q["lines"][0]["mark"]), ([("8%対象（軽減税率）", 1000, 80)], "※"))
+frappe.db.set_value("Item Tax Template", T08, "jp_tax_category", "S08R")
+
+gone = invoice([(FOOD, 1, 100, D)])
+gone.cancel()
+frappe.db.sql("update `tabSales Invoice Item` set jp_tax_category = null where parent = %s", gone.name)
+japan_setup.record_existing_tax_categories()
+check("取消済みの記録の無い明細も埋める", frappe.db.get_value("Sales Invoice Item", {"parent": gone.name}, "jp_tax_category"), "S08R")
 
 # 記録の項目より前に確定した請求書（記録が空）は、移行のときに一度だけ今のテンプレートから埋める
 old = invoice([(FOOD, 1, 100, D), (STD, 1, 100, D)])

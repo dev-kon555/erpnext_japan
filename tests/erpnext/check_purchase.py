@@ -308,6 +308,37 @@ ret = reg_return({10: -91, 8: -80})
 check("返品の記載税額（負）を使う", tax_by_number(ret), {"1170": -91, "1171": -80})
 fails("通常の請求書で記載税額が負（符号が逆）", lambda: invoice(REG, [(STD, 1, 1100, D)], stated={10: -100}), "符号")
 
+# 確定時の税区分（D15）：確定後にテンプレートが変わっても、返品は元の記録で計算する
+orig3 = invoice(UNREG, [(STD, 1, 110000, D), (FOOD, 1, 10800, D)])
+check("仕入の明細に確定時の税区分を記録", [d.jp_tax_category for d in orig3.items], ["P10", "P08R"])
+P08R = template("P08R")
+frappe.db.set_value("Item Tax Template", P08R, "jp_tax_category", "P10")
+ret2 = make_return_doc("Purchase Invoice", orig3.name)
+ret2.posting_date, ret2.set_posting_time, ret2.bill_no = POSTING, 1, "架空-返品-記録"
+ret2.insert()
+check("変更の後の仕入の返品は元の区分を引き継ぐ", [d.jp_tax_category for d in ret2.items], ["P10", "P08R"])
+check("変更の後の仕入の返品の税額は元の区分で計算（8% 経過措置 1176）", tax_by_number(ret2), {"1175": -7000, "1176": -560})
+frappe.db.set_value("Item Tax Template", P08R, "jp_tax_category", "P08R")
+# 課税→非課税等への変更：返品は元の課税の区分で計算し、控除した税額を戻す（#37 のレビューの指摘）
+orig4 = invoice(UNREG, [(STD, 1, 110000, D)])
+P10 = template("P10")
+frappe.db.set_value("Item Tax Template", P10, "jp_tax_category", "PNT")
+ret3 = make_return_doc("Purchase Invoice", orig4.name)
+ret3.posting_date, ret3.set_posting_time, ret3.bill_no = POSTING, 1, "架空-返品-非課税へ"
+ret3.insert()
+check("テンプレートを非課税に変えても返品は元の課税の区分で控除を戻す", ([d.jp_tax_category for d in ret3.items], tax_by_number(ret3)),
+      (["P10"], {"1175": -7000}))
+frappe.db.set_value("Item Tax Template", P10, "jp_tax_category", "P10")
+# 非課税等→課税への変更：返品は元の非課税等の区分のまま（税 0円）
+orig5 = invoice(UNREG, [(STD, 1, 5000, D, "PNT")])
+PNT = template("PNT")
+frappe.db.set_value("Item Tax Template", PNT, "jp_tax_category", "P10")
+ret4 = make_return_doc("Purchase Invoice", orig5.name)
+ret4.posting_date, ret4.set_posting_time, ret4.bill_no = POSTING, 1, "架空-返品-課税へ"
+ret4.insert()
+check("テンプレートを課税に変えても返品は元の非課税の区分のまま", ([d.jp_tax_category for d in ret4.items], tax_by_number(ret4)), (["PNT"], {}))
+frappe.db.set_value("Item Tax Template", PNT, "jp_tax_category", "PNT")
+
 
 def changed_return():
     ret = make_return_doc("Purchase Invoice", orig2.name)

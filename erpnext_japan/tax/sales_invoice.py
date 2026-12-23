@@ -36,9 +36,13 @@ def applies(doc):
 
 class JapanSalesInvoice(SalesInvoice):
     def validate(self):
-        if applies(self):
-            prepare(self)
-        super().validate()
+        try:
+            if applies(self):
+                prepare(self)
+            super().validate()
+        finally:
+            # 保存の検証の外では、記録ではなくテンプレートから計算する（記録が古いまま使われないように）
+            self.flags.jp_prepared = False
 
     def calculate_taxes_and_totals(self):
         if not applies(self):
