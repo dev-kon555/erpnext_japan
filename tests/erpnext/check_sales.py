@@ -263,6 +263,14 @@ def moved_return():
     ret.insert()
 
 
+old = invoice([(FOOD, 1, 500, D)])
+frappe.db.set_value("Item Tax Template", template("S08R"), "disabled", 1)
+ret = make_return_doc("Sales Invoice", old.name)
+ret.posting_date, ret.set_posting_time = POSTING, 1
+ret.insert()
+check("無効にした税テンプレートでも、紐づく返品は作れる", tax_by_number(ret), {"2151": -40})
+frappe.db.set_value("Item Tax Template", template("S08R"), "disabled", 0)
+
 part = invoice([(FOOD, 3, 98, D), (STD, 7, 123, D)])
 fails("返品で税区分を変える", changed_return, "元の明細と同じ")
 fails("返品で引渡し日を変える", moved_return, "元の明細の引渡し日")

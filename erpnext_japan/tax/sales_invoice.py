@@ -259,7 +259,10 @@ class JapanTaxesAndTotals(calculate_taxes_and_totals):
 
     def validate_item_tax_template(self):
         # ERPNext は、品目・品目グループの税テンプレートの一覧から、請求書の日付で有効なものに差し替える。
-        # 税区分は引渡し日で決めるので差し替えさせない（§5.1）。使えるか（無効・ほかの会社）の検査だけ残す
+        # 税区分は引渡し日で決めるので差し替えさせない（§5.1）。使えるか（無効・ほかの会社）の検査だけ残す。
+        # 元の請求書に紐づく返品は ERPNext と同じく検査しない（引下げ期間に無効にした S08R の返品を止めない）
+        if self.doc.get("is_return") and self.doc.get("return_against"):
+            return
         if not self.ignore_tax_template_validation:
             self.validate_item_tax_templates_are_usable()
 
