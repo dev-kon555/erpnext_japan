@@ -12,6 +12,7 @@ after_install = [
 ]
 after_migrate = [
     "erpnext_japan.accounting.setup.create_fields",
+    "erpnext_japan.accounting.setup.add_missing_accounts",
     "erpnext_japan.accounting.setup.record_existing_tax_categories",
     "erpnext_japan.printing.ensure_chromium",
 ]
@@ -22,7 +23,11 @@ doc_events = {
         "before_validate": "erpnext_japan.accounting.setup.clear_marker",
         "after_insert": "erpnext_japan.accounting.setup.after_company_insert",
         "on_update": "erpnext_japan.accounting.setup.on_company_update",
-    }
+    },
+    # 消費税の期末振替が済むまで、期末の Period Closing Voucher を確定させない（決定記録 D19）
+    "Period Closing Voucher": {
+        "before_submit": "erpnext_japan.tax.closing.check_period_closing",
+    },
 }
 
 # 売上請求書の消費税（税ロジック。erpnext_japan/tax/sales_invoice.py）

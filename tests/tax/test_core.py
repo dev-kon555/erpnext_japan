@@ -307,3 +307,56 @@ def test_monthly_errors():
     ):
         with pytest.raises(error):
             core.monthly_tax_check(*args)
+
+
+# --- 消費税の期末振替（tax_closing、D19） ---
+
+def closing(sales=None, purchase=None, interim=0, tax=0, by_rate=None):
+    return core.tax_closing(sales or {}, purchase or {}, interim, tax, by_rate or {})
+
+
+def test_closing_payable_with_interim_and_gain():
+    r = closing({"2150": 100_000, "2151": 8_000}, {"1170": 30_000, "1175": 7_000}, interim=20_000, tax=70_500)
+    assert r["payable"] == 50_500 and r["receivable"] == 0 and r["difference"] == 500
+    assert r["lines"] == [
+        {"account": "2150", "debit": 100_000, "credit": 0}, {"account": "2151", "debit": 8_000, "credit": 0},
+        {"account": "1170", "debit": 0, "credit": 30_000}, {"account": "1175", "debit": 0, "credit": 7_000},
+        {"account": "1178", "debit": 0, "credit": 20_000}, {"account": "2133", "debit": 0, "credit": 50_500},
+        {"account": "7140", "debit": 0, "credit": 500},
+    ]
+
+
+def test_closing_refund_and_loss():
+    r = closing({"2150": 10_000}, {"1170": 50_000, "1174": 5_000}, interim=3_000, tax=-44_000)
+    assert (r["payable"], r["receivable"], r["difference"]) == (0, 47_000, -1_000)
+    assert {"account": "1166", "debit": 47_000, "credit": 0} in r["lines"]
+    assert {"account": "7520", "debit": 1_000, "credit": 0} in r["lines"]
+
+
+def test_closing_negative_balance_goes_to_other_side():
+    r = closing({"2152": -300}, {"1171": -200}, tax=-100)
+    assert r["lines"][:2] == [{"account": "2152", "debit": 0, "credit": 300}, {"account": "1171", "debit": 200, "credit": 0}]
+    assert sum(l["debit"] for l in r["lines"]) == sum(l["credit"] for l in r["lines"])
+
+
+def test_closing_estimate_and_warning_boundary():
+    r = closing(purchase={"1170": 1_000}, by_rate={10: 1_000_001, 8: 3}, tax=0)
+    assert r["estimate"] == (10_000_010 + 24) // 100 - 1_000  # 100,000 − 1,000 = 99,000
+    assert r["tolerance"] == 10_000
+    assert closing(purchase={"1170": 1_000}, by_rate={10: 1_000_001, 8: 3}, tax=89_000)["warning"] is False
+    assert closing(purchase={"1170": 1_000}, by_rate={10: 1_000_001, 8: 3}, tax=88_999)["warning"] is True
+    big = closing(by_rate={10: 200_000_000})  # 概算 2,000万円 → 許容差 20万円
+    assert big["tolerance"] == 200_000
+
+
+def test_closing_errors():
+    for args, error in (
+        (({"2155": 1}, {}, 0, 0, {}), ValueError),
+        (({}, {"1179": 1}, 0, 0, {}), ValueError),
+        (({}, {}, 0, 0, {5: 1}), ValueError),
+        (({"2150": 1.0}, {}, 0, 0, {}), TypeError),
+        (({}, {}, True, 0, {}), TypeError),
+        (([], {}, 0, 0, {}), TypeError),
+    ):
+        with pytest.raises(error):
+            core.tax_closing(*args)

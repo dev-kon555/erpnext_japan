@@ -351,3 +351,68 @@ def monthly_tax_check(sales_totals, months, fiscal_year_start, transitional_tota
         "suppliers_over_cap": over_cap,
         "warnings": warnings,
     }
+
+
+CLOSING_SALES = ("2150", "2151", "2152", "2153", "2154")  # 仮受消費税
+CLOSING_PURCHASE = ("1170", "1171", "1172", "1173", "1174", "1175", "1176", "1177")  # 仮払消費税（輸入を含む）
+INTERIM_ACCOUNT, PAYABLE_ACCOUNT, RECEIVABLE_ACCOUNT = "1178", "2133", "1166"
+GAIN_ACCOUNT, LOSS_ACCOUNT = "7140", "7520"
+
+
+def _closing_balances(values, allowed, name):
+    if not isinstance(values, dict):
+        raise TypeError(f"{name} は dict で渡す")
+    for key, amount in values.items():
+        _check_code(key, allowed, name)
+        _check_yen(amount, name)
+    return values
+
+
+def tax_closing(sales_balances, purchase_balances, interim_paid, annual_tax, sales_by_rate):
+    """消費税の期末振替の仕訳の行と、入力した年税額の検査（tax-core-api.md §2.9、決定記録 D19）。"""
+    _closing_balances(sales_balances, CLOSING_SALES, "仮受消費税の科目")
+    _closing_balances(purchase_balances, CLOSING_PURCHASE, "仮払消費税の科目")
+    _check_yen(interim_paid, "interim_paid")
+    _check_yen(annual_tax, "annual_tax")
+    if not isinstance(sales_by_rate, dict):
+        raise TypeError("sales_by_rate は dict で渡す")
+    for rate, amount in sales_by_rate.items():
+        _check_rate(rate)
+        _check_yen(amount, "sales_by_rate")
+
+    lines = []
+
+    def add(account, amount, debit_when_positive):
+        if amount:
+            debit = (amount > 0) == debit_when_positive
+            lines.append({"account": account, "debit": abs(amount) if debit else 0, "credit": 0 if debit else abs(amount)})
+
+    for account in CLOSING_SALES:
+        add(account, sales_balances.get(account, 0), True)
+    for account in CLOSING_PURCHASE:
+        add(account, purchase_balances.get(account, 0), False)
+    add(INTERIM_ACCOUNT, interim_paid, False)
+    payable = max(annual_tax - interim_paid, 0)
+    receivable = max(interim_paid - annual_tax, 0)
+    add(PAYABLE_ACCOUNT, payable, False)
+    add(RECEIVABLE_ACCOUNT, receivable, True)
+    purchase_total = sum(purchase_balances.values())
+    difference = sum(sales_balances.values()) - purchase_total - annual_tax
+    if difference > 0:
+        add(GAIN_ACCOUNT, difference, False)
+    else:
+        add(LOSS_ACCOUNT, -difference, True)
+    if sum(line["debit"] for line in lines) != sum(line["credit"] for line in lines):
+        raise AssertionError("振替の仕訳の借方と貸方が合わない")  # 起きないはずの誤り
+
+    estimate = sum(amount * rate for rate, amount in sales_by_rate.items()) // 100 - purchase_total
+    tolerance = max(abs(estimate) // 100, 10_000)
+    return {
+        "lines": lines,
+        "difference": difference,
+        "payable": payable,
+        "receivable": receivable,
+        "estimate": estimate,
+        "tolerance": tolerance,
+        "warning": abs(annual_tax - estimate) > tolerance,
+    }

@@ -141,6 +141,30 @@ def create_fields():
                     "description": "適格請求書に書かれた税率ごとの税額。あればその額を仮払消費税にする（記載の無い簡易インボイスは空）",
                 }
             ],
+            # 以下は消費税の期末締め（erpnext_japan/tax/closing.py、決定記録 D19）
+            "Journal Entry": [
+                {
+                    "fieldname": "jp_tax_closing",
+                    "fieldtype": "Link",
+                    "options": "Fiscal Year",
+                    "module": "ERPNext Japan",
+                    "label": "消費税の期末振替（事業年度）",
+                    "insert_after": "voucher_type",
+                    "no_copy": 1,
+                    "description": "消費税の期末振替の仕訳に付ける印。自動の振替では自動で付く。期末の判定を外れた会社が手で振替をしたときは、ここに事業年度を入れる",
+                }
+            ],
+            "Period Closing Voucher": [
+                {
+                    "fieldname": "jp_tax_exception_reason",
+                    "fieldtype": "Small Text",
+                    "module": "ERPNext Japan",
+                    "label": "期末の判定を外れた理由（消費税）",
+                    "insert_after": "remarks",
+                    "no_copy": 1,
+                    "description": "課税売上割合 95% 未満などで、別の手段で計算した場合だけ書く。会計の管理者だけが使える。振替の仕訳と、仮受・仮払消費税の残高 0 は免除しない",
+                }
+            ],
             "Company": [
                 {
                     "fieldname": "jp_tax_rounding",
@@ -226,6 +250,12 @@ def on_company_update(company, method=None):
 def _check_currency(company):
     if company.default_currency != "JPY":
         frappe.throw("勘定科目表「日本（erpnext_japan）」は、通貨が JPY の会社だけで使える")
+
+
+def add_missing_accounts():
+    """科目表に後から足した科目（未収消費税等など）を、日本向けの科目表の既存の会社に足す。既にある科目は変えない。"""
+    for company in frappe.get_all("Company", filters={"chart_of_accounts": chart_definition.CHART_NAME}, pluck="name"):
+        _create_accounts(company, {"created": 0, "differences": []})
 
 
 def record_existing_tax_categories():

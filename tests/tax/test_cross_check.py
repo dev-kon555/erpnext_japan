@@ -159,3 +159,18 @@ def test_monthly_random():
         sales = {c: rng.choice([rng.randint(-10**6, 10**9), rng.randint(0, 10**10), 0]) for c in rng.sample(SALES, rng.randint(0, 8))}
         transitional = {n: rng.choice([10**8, 10**8 + 1, 10**9, 10**9 + 1, rng.randint(0, 2 * 10**9)]) for n in rng.sample(names, rng.randint(0, 5))}
         same("monthly_tax_check", sales, rng.choice([1, 5, 7, 12, 0, 13, True]), rng.choice(starts), transitional)
+
+
+def test_closing_random():
+    rng = random.Random(20261229)
+    sales_accounts = ["2150", "2151", "2152", "2153", "2154"]
+    purchase_accounts = ["1170", "1171", "1172", "1173", "1174", "1175", "1176", "1177"]
+    for _ in range(CASES):
+        sales = {a: amount(rng) for a in rng.sample(sales_accounts, rng.randint(0, 5))}
+        purchase = {a: amount(rng) for a in rng.sample(purchase_accounts, rng.randint(0, 8))}
+        by_rate = {r: amount(rng) for r in rng.sample([10, 8, 1], rng.randint(0, 3))}
+        tax = rng.choice([amount(rng), sum(sales.values()) - sum(purchase.values()) + rng.randint(-20000, 20000)])
+        same("tax_closing", sales, purchase, rng.choice([0, amount(rng)]), tax, by_rate)
+    for args in (({"2155": 1}, {}, 0, 0, {}), ({}, {"1178": 1}, 0, 0, {}), ({}, {}, 0, 0, {5: 1}),
+                 ({}, {}, True, 0, {}), ([], {}, 0, 0, {}), ({"2150": 1.5}, {}, 0, 0, {})):
+        same("tax_closing", *args)

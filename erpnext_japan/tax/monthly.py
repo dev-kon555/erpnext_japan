@@ -134,32 +134,40 @@ def _month_purchases(company, start, end, accounts):
     return {"lines": lines, "tax_by_account": invoice_tax}, invoice_tax
 
 
+CLOSING_LABEL = "消費税の期末振替"
+
+
 def _gl_movement(company, start, end, accounts, sign):
     rows = frappe.db.sql(
         """
-        select account, voucher_type, sum(debit - credit)
-        from `tabGL Entry`
-        where company = %s and is_cancelled = 0 and posting_date between %s and %s and account in %s
-        group by account, voucher_type
+        select gle.account, gle.voucher_type, sum(gle.debit - gle.credit),
+               max(ifnull(je.jp_tax_closing, '')) != '' as is_closing
+        from `tabGL Entry` gle
+        left join `tabJournal Entry` je on gle.voucher_type = 'Journal Entry' and je.name = gle.voucher_no
+        where gle.company = %s and gle.is_cancelled = 0 and gle.posting_date between %s and %s and gle.account in %s
+        group by gle.account, gle.voucher_type, ifnull(je.jp_tax_closing, '') != ''
         """,
         (company, start, end, tuple(accounts) or ("",)),
     )
-    total, others = {}, {}
-    for account, voucher_type, amount in rows:
+    total, others, closing = {}, {}, {}
+    for account, voucher_type, amount, is_closing in rows:
         number = accounts[account]
         value = sign * _yen(amount)
         total[number] = total.get(number, 0) + value
-        if voucher_type not in ("Sales Invoice", "Purchase Invoice"):
+        if is_closing:  # 印の付いた期末振替は、差にしないで分けて示す（D19）
+            closing[number] = closing.get(number, 0) + value
+        elif voucher_type not in ("Sales Invoice", "Purchase Invoice"):
             others.setdefault(number, {})[voucher_type] = others.get(number, {}).get(voucher_type, 0) + value
-    return total, others
+    return total, others, closing
 
 
-def _reconcile(invoice_tax, gl_total, others, label):
+def _reconcile(invoice_tax, gl_total, others, closing, label):
     rows = []
     for number in sorted(set(invoice_tax) | set(gl_total)):
-        invoices, ledger = invoice_tax.get(number, 0), gl_total.get(number, 0)
+        invoices, ledger, closed = invoice_tax.get(number, 0), gl_total.get(number, 0), closing.get(number, 0)
         rows.append({"account": number, "side": label, "invoices": invoices, "ledger": ledger,
-                     "difference": ledger - invoices, "other_vouchers": others.get(number, {})})
+                     CLOSING_LABEL: closed, "difference": ledger - closed - invoices,
+                     "other_vouchers": others.get(number, {})})
     return rows
 
 
@@ -177,10 +185,10 @@ def monthly_check(company, period_end):
     purchase_accounts = _accounts(company, PURCHASE_ACCOUNTS)
     sales, sales_invoice_tax = _month_sales(company, month_start, period_end, sales_accounts)
     purchases, purchase_invoice_tax = _month_purchases(company, month_start, period_end, purchase_accounts)
-    gl_sales, other_sales = _gl_movement(company, month_start, period_end, sales_accounts, -1)  # 仮受は貸方が増加
-    gl_purchases, other_purchases = _gl_movement(company, month_start, period_end, purchase_accounts, 1)
-    reconciliation = _reconcile(sales_invoice_tax, gl_sales, other_sales, "仮受消費税") + _reconcile(
-        purchase_invoice_tax, gl_purchases, other_purchases, "仮払消費税"
+    gl_sales, other_sales, closing_sales = _gl_movement(company, month_start, period_end, sales_accounts, -1)  # 仮受は貸方が増加
+    gl_purchases, other_purchases, closing_purchases = _gl_movement(company, month_start, period_end, purchase_accounts, 1)
+    reconciliation = _reconcile(sales_invoice_tax, gl_sales, other_sales, closing_sales, "仮受消費税") + _reconcile(
+        purchase_invoice_tax, gl_purchases, other_purchases, closing_purchases, "仮払消費税"
     )
 
     totals = _sales_totals(company, fiscal_start, period_end)

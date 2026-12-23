@@ -584,3 +584,92 @@ def monthly_tax_check(sales_totals, months, fiscal_year_start, transitional_tota
         "suppliers_over_cap": suppliers_over_cap,
         "warnings": warnings,
     }
+
+
+# 消費税の期末振替（API §2.9、設計 tax-closing.md §1.1・§2.1、決定 D19）。
+# 仮受消費税の科目（科目 §2.1）と仮払消費税の科目（科目 §2.2）。1174（輸入）を含む。
+CLOSING_SALES_ACCOUNTS = ("2150", "2151", "2152", "2153", "2154")
+CLOSING_PURCHASE_ACCOUNTS = ("1170", "1171", "1172", "1173", "1174", "1175", "1176", "1177")
+INTERIM_PAID_ACCOUNT = "1178"  # 仮払消費税等（中間納付）
+TAX_PAYABLE_ACCOUNT = "2133"  # 未払消費税等
+TAX_RECEIVABLE_ACCOUNT = "1166"  # 未収消費税等
+MISC_INCOME_ACCOUNT = "7140"  # 雑収入
+MISC_LOSS_ACCOUNT = "7520"  # 雑損失
+# 許容差の下限（API §2.9）。
+CLOSING_TOLERANCE_FLOOR = 10_000
+
+
+def _check_balances(balances, allowed, name):
+    """{科目コード: 残高} の検査。dict でなければ TypeError、知らない科目は ValueError。"""
+    if not isinstance(balances, dict):
+        raise TypeError(f"{name} は dict で渡す: {balances!r}")
+    for account, amount in balances.items():
+        _check_code(account, allowed, f"{name} の科目コード")
+        _check_amount(amount, f"{name}[{account}]")
+
+
+def tax_closing(sales_balances, purchase_balances, interim_paid, annual_tax, sales_by_rate):
+    """消費税の期末振替の仕訳の行と、入力した年税額の検査（API §2.9）。"""
+    _check_balances(sales_balances, CLOSING_SALES_ACCOUNTS, "sales_balances")
+    _check_balances(purchase_balances, CLOSING_PURCHASE_ACCOUNTS, "purchase_balances")
+    _check_amount(interim_paid, "interim_paid")
+    _check_amount(annual_tax, "annual_tax")
+    if not isinstance(sales_by_rate, dict):
+        raise TypeError(f"sales_by_rate は dict で渡す: {sales_by_rate!r}")
+    for rate, amount in sales_by_rate.items():
+        if not _is_rate(rate):
+            raise ValueError(f"sales_by_rate の税率が正しくない: {rate!r}")
+        _check_amount(amount, f"sales_by_rate[{rate}]")
+
+    sales_total = sum(sales_balances.values())
+    purchase_total = sum(purchase_balances.values())
+
+    difference = (sales_total - purchase_total) - annual_tax
+    payable = max(annual_tax - interim_paid, 0)
+    receivable = max(interim_paid - annual_tax, 0)
+
+    lines = []
+
+    def add(account, debit, credit):
+        # 額が 0円の行は出さない。
+        if debit != 0 or credit != 0:
+            lines.append({"account": account, "debit": debit, "credit": credit})
+
+    # 1. 仮受消費税（コードの昇順）：正なら借方、負なら貸方に絶対値。
+    for account in sorted(sales_balances):
+        balance = sales_balances[account]
+        add(account, max(balance, 0), max(-balance, 0))
+    # 2. 仮払消費税（コードの昇順）：正なら貸方、負なら借方。
+    for account in sorted(purchase_balances):
+        balance = purchase_balances[account]
+        add(account, max(-balance, 0), max(balance, 0))
+    # 3. 中間納付：正なら貸方、負なら借方。
+    add(INTERIM_PAID_ACCOUNT, max(-interim_paid, 0), max(interim_paid, 0))
+    # 4. 未払消費税等の貸方、または未収消費税等の借方。
+    add(TAX_PAYABLE_ACCOUNT, 0, payable)
+    add(TAX_RECEIVABLE_ACCOUNT, receivable, 0)
+    # 5. 差額：正なら雑収入の貸方、負なら雑損失の借方。
+    if difference > 0:
+        add(MISC_INCOME_ACCOUNT, 0, difference)
+    else:
+        add(MISC_LOSS_ACCOUNT, -difference, 0)
+
+    assert sum(l["debit"] for l in lines) == sum(l["credit"] for l in lines)
+
+    # 概算の年税額：Σ(対価 × 税率) を 100 で割った床関数 − 仮払の残高の合計。
+    # 解釈：床関数は数直線上の小さい側（負なら絶対値が大きくなる側。Python の //）。
+    gross = sum(rate * amount for rate, amount in sales_by_rate.items())
+    estimate = gross // 100 - purchase_total
+    # 許容差：|概算| の 1%（床関数）と 10,000円の大きい方。
+    tolerance = max(abs(estimate) // 100, CLOSING_TOLERANCE_FLOOR)
+    warning = abs(annual_tax - estimate) > tolerance
+
+    return {
+        "lines": lines,
+        "difference": difference,
+        "payable": payable,
+        "receivable": receivable,
+        "estimate": estimate,
+        "tolerance": tolerance,
+        "warning": warning,
+    }

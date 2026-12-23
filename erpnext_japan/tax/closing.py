@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""消費税の期末締め（税ロジック）。設計 docs/design/tax-closing.md、決定記録 D19。
+
+1. 期末振替の計画（書き込まない）と、会計の管理者による確定（Journal Entry を 1 本作って確定する）
+2. 期末の Period Closing Voucher を確定するときの判定（振替の確定、仮受・仮払の残高 0、期末の判定）
+"""
+
+import frappe
+from frappe.utils import flt, getdate
+
+from erpnext_japan.accounting import chart as chart_definition
+from erpnext_japan.tax import core
+from erpnext_japan.tax.monthly import _months, _sales_totals
+
+MARKER = "jp_tax_closing"
+REASON = "jp_tax_exception_reason"
+CLEARED = (*core.CLOSING_SALES, *core.CLOSING_PURCHASE, core.INTERIM_ACCOUNT)
+MANAGER = "Accounts Manager"
+
+
+def _fiscal_year(name):
+    values = frappe.db.get_value("Fiscal Year", name, ["year_start_date", "year_end_date"], as_dict=True)
+    if not values:
+        frappe.throw(f"事業年度 {name} が無い", title="消費税")
+    return getdate(values.year_start_date), getdate(values.year_end_date)
+
+
+def _accounts(company):
+    numbers = (*CLEARED, core.PAYABLE_ACCOUNT, core.RECEIVABLE_ACCOUNT, core.GAIN_ACCOUNT, core.LOSS_ACCOUNT)
+    rows = frappe.get_all("Account", filters={"company": company, "account_number": ("in", list(numbers))},
+                          fields=["name", "account_number"])
+    found = {row.account_number: row.name for row in rows}
+    missing = sorted(set(numbers) - set(found))
+    if missing:
+        frappe.throw(f"{company} に科目 {', '.join(missing)} が無い。移行の処理（bench migrate）で科目を足す", title="消費税")
+    return found
+
+
+def _balances(company, names, end):
+    """事業年度の末日の時点の残高（借方 − 貸方）。"""
+    rows = frappe.db.sql(
+        """
+        select account, sum(debit - credit) from `tabGL Entry`
+        where company = %s and is_cancelled = 0 and posting_date <= %s and account in %s
+        group by account
+        """,
+        (company, end, tuple(names.values())),
+    )
+    by_name = {account: int(round(flt(amount))) for account, amount in rows}
+    return {number: by_name.get(name, 0) for number, name in names.items()}
+
+
+def _judgement(company, start, end):
+    totals = _sales_totals(company, start, end)
+    totals.pop(None, None)
+    return core.monthly_tax_check(totals, _months(start, end), start, {})
+
+
+def judgement_passes(check):
+    return check["ratio_at_least_95"] is not False and not check["over_500m"]
+
+
+def closing_entries(company, fiscal_year, docstatus=1):
+    return frappe.get_all("Journal Entry", filters={"company": company, MARKER: fiscal_year, "docstatus": docstatus}, pluck="name")
+
+
+def plan_tax_closing(company, fiscal_year, annual_tax):
+    """期末振替の計画。何も書き込まない。"""
+    if frappe.db.get_value("Company", company, "chart_of_accounts") != chart_definition.CHART_NAME:
+        frappe.throw(f"{company} は日本向けの科目表の会社ではない", title="消費税")
+    if isinstance(annual_tax, str):
+        annual_tax = int(annual_tax)
+    start, end = _fiscal_year(fiscal_year)
+    if existing := closing_entries(company, fiscal_year):
+        frappe.throw(f"{fiscal_year} の消費税の期末振替は確定済み（{existing[0]}）。作り直すときは取り消してから", title="消費税")
+    check = _judgement(company, start, end)
+    if not judgement_passes(check):
+        frappe.throw(
+            "期末の判定を外れた（課税売上割合 95% 未満、または課税売上高 5億円超）。v0.1 の自動の振替は使えない。"
+            "振替の仕訳を手で作って「消費税の期末振替」に事業年度を入れ、Period Closing Voucher に理由を書く（D19）",
+            title="消費税",
+        )
+    names = _accounts(company)
+    balances = _balances(company, {n: names[n] for n in CLEARED}, end)
+    sales_by_rate = {}
+    for category, amount in _sales_totals(company, start, end).items():
+        rate = core.SALES_RATES.get(category)
+        if rate:
+            sales_by_rate[rate] = sales_by_rate.get(rate, 0) + amount
+    result = core.tax_closing(
+        {n: -balances[n] for n in core.CLOSING_SALES},  # 仮受消費税は貸方を正にして渡す（_balances は借方 − 貸方）
+        {n: balances[n] for n in core.CLOSING_PURCHASE},
+        balances[core.INTERIM_ACCOUNT],
+        annual_tax,
+        sales_by_rate,
+    )
+    for line in result["lines"]:
+        line["account_name"] = names[line["account"]]
+    return {"company": company, "fiscal_year": fiscal_year, "posting_date": str(end), "annual_tax": annual_tax,
+            "judgement": check, **result}
+
+
+@frappe.whitelist()
+def make_tax_closing(company, fiscal_year, annual_tax, execute=False):
+    """会計の管理者だけが使える。execute が偽なら計画だけを返す（既定）。真なら仕訳を作って確定する。"""
+    frappe.only_for(MANAGER)
+    frappe.has_permission("Company", "read", company, throw=True)
+    plan = plan_tax_closing(company, fiscal_year, int(annual_tax))
+    if not frappe.utils.cint(execute):
+        return {"executed": False, **plan}
+    entry = frappe.get_doc(
+        doctype="Journal Entry",
+        voucher_type="Journal Entry",
+        company=company,
+        posting_date=plan["posting_date"],
+        title=f"消費税の期末振替（{fiscal_year}）",
+        user_remark=(f"消費税の期末振替。入力の年税額 {plan['annual_tax']:,}円、概算 {plan['estimate']:,}円、"
+                     f"差額 {plan['difference']:,}円（不課税）"),
+        **{MARKER: fiscal_year},
+    )
+    for line in plan["lines"]:
+        entry.append("accounts", {"account": line["account_name"], "debit_in_account_currency": line["debit"],
+                                  "credit_in_account_currency": line["credit"]})
+    entry.insert()
+    entry.submit()
+    entry.add_comment("Comment", f"消費税の期末振替を {frappe.session.user} が確定した。概算との差の警告：{'あり' if plan['warning'] else 'なし'}")
+    return {"executed": True, "journal_entry": entry.name, **plan}
+
+
+def check_period_closing(doc, method=None):
+    """期末の Period Closing Voucher を確定する前の判定（D19、設計 tax-closing.md §4）。"""
+    if frappe.db.get_value("Company", doc.company, "chart_of_accounts") != chart_definition.CHART_NAME:
+        return
+    fiscal_year = doc.fiscal_year
+    start, end = _fiscal_year(fiscal_year)
+    if getdate(doc.period_end_date) != end:
+        return  # 事業年度の途中で終わるものは止めない
+    problems = []
+    if not closing_entries(doc.company, fiscal_year):
+        problems.append(f"{fiscal_year} の消費税の期末振替の仕訳が確定していない")
+    names = _accounts(doc.company)
+    left = {n: v for n, v in _balances(doc.company, {n: names[n] for n in CLEARED}, end).items() if v}
+    if left:
+        problems.append("仮受・仮払消費税（中間納付を含む）の残高が 0 でない：" + "、".join(f"{n} {v:,}円" for n, v in sorted(left.items())))
+    check = _judgement(doc.company, start, end)
+    reason = (doc.get(REASON) or "").strip()
+    if not judgement_passes(check):
+        if not reason:
+            problems.append("期末の判定を外れた（課税売上割合 95% 未満、または課税売上高 5億円超）。理由を書けば、この判定だけを免除する")
+        elif MANAGER not in frappe.get_roles():
+            problems.append("期末の判定を免除できるのは会計の管理者だけ")
+    if problems:
+        frappe.throw("期末の締めの前に、消費税の締めを済ませる：<br>" + "<br>".join(problems), title="消費税")
+    if reason and not judgement_passes(check):
+        frappe.msgprint(f"期末の判定を外れたが、理由により免除した（{frappe.session.user}）：{reason}", title="消費税",
+                        indicator="orange")
