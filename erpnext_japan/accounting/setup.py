@@ -68,6 +68,15 @@ def create_fields():
                     "in_list_view": 1,
                     "columns": 1,
                     "description": "税率はこの日で決まる。納品書から作った明細は納品書の日付を引き継ぐ",
+                },
+                {
+                    "fieldname": "jp_tax_category",
+                    "fieldtype": "Data",
+                    "module": "ERPNext Japan",
+                    "label": "確定時の税区分",
+                    "read_only": 1,
+                    "insert_after": "item_tax_template",
+                    "description": "保存・確定のときに、税テンプレートから記録する。確定後は変わらない。印刷はこの値を使う（D15）",
                 }
             ],
             # 以下は仕入請求書の消費税（erpnext_japan/tax/purchase_invoice.py）
@@ -208,6 +217,29 @@ def on_company_update(company, method=None):
 def _check_currency(company):
     if company.default_currency != "JPY":
         frappe.throw("勘定科目表「日本（erpnext_japan）」は、通貨が JPY の会社だけで使える")
+
+
+def record_existing_tax_categories():
+    """確定時の税区分の項目より前に確定した売上請求書に、税テンプレートの今の区分を一度だけ記録する（D15）。
+
+    日本向けの科目表の会社の、確定済みで記録の無い明細だけを埋める。何度実行しても同じ結果になる。
+    """
+    companies = frappe.get_all("Company", filters={"chart_of_accounts": chart_definition.CHART_NAME}, pluck="name")
+    if not companies or not frappe.db.has_column("Sales Invoice Item", FIELD):
+        return
+    rows = frappe.db.sql(
+        """
+        select item.name, template.jp_tax_category
+        from `tabSales Invoice Item` item
+        join `tabSales Invoice` invoice on invoice.name = item.parent
+        join `tabItem Tax Template` template on template.name = item.item_tax_template
+        where invoice.docstatus = 1 and invoice.company in %(companies)s
+          and ifnull(item.jp_tax_category, '') = '' and ifnull(template.jp_tax_category, '') != ''
+        """,
+        {"companies": companies},
+    )
+    for name, category in rows:
+        frappe.db.set_value("Sales Invoice Item", name, FIELD, category, update_modified=False)
 
 
 def setup_company(company):

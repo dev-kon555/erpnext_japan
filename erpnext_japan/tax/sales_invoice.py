@@ -16,7 +16,7 @@ from frappe.utils import cint, flt, getdate
 from erpnext_japan.accounting import chart as chart_definition
 from erpnext_japan.tax import core
 
-CATEGORY_FIELD = "jp_tax_category"
+CATEGORY_FIELD = "jp_tax_category"  # 税テンプレートの税区分。明細では「確定時の税区分」（D15）
 ITEM_KIND_FIELD = "jp_item_kind"
 DELIVERY_FIELD = "jp_delivery_date"
 ROUNDING_FIELD = "jp_tax_rounding"
@@ -112,51 +112,61 @@ def prepare(doc):
         doc.append_taxes_from_master()
     linked_return = doc.is_return and doc.return_against
     for item in doc.items:
-        if flt(item.get("distributed_discount_amount")) or flt(item.get("mapped_additional_discount_amount")):
-            _row_error(item, "請求書全体の値引きを割り振った明細は使えない（D12）")
-        day = _delivery_date(doc, item)
-        category = _template_category(item.item_tax_template, doc.company)
-        if category is False:
-            _row_error(item, f"税テンプレート {item.item_tax_template} は、この会社の税区分付きのものではない")
-        if category and category not in core.SALES_RATES and category not in core.SALES_UNTAXED:
-            _row_error(item, f"仕入の税区分 {category} は売上に使えない")
-        if linked_return:
-            # 元の請求書の明細の税区分を引き継ぐ。伝票の日付で決め直さない（§5.2）
-            if not category:
-                _row_error(item, "返品の明細に税テンプレートが無い（元の明細の税区分を引き継ぐ）")
-            _call(item, core.sales_category, "taxable", "standard", day)  # 日付の範囲を確かめる
-            original = item.get("sales_invoice_item") and frappe.db.get_value(
-                "Sales Invoice Item",
-                {"name": item.sales_invoice_item, "parent": doc.return_against},
-                ["item_tax_template", DELIVERY_FIELD],
-                as_dict=True,
-            )
-            if not original:
-                _row_error(item, f"元の請求書 {doc.return_against} の明細と紐づいていない")
-            if _template_category(original.item_tax_template, doc.company) != category:
-                _row_error(item, "返品の税区分は、元の明細と同じにする（§5.2）")
-            if original.get(DELIVERY_FIELD) and getdate(original.get(DELIVERY_FIELD)) != day:
-                _row_error(item, "返品の引渡し日は、元の明細の引渡し日と同じにする（§5.2）")
-            continue
-        if category in MANUAL:
-            _call(item, core.sales_category, MANUAL[category], "standard", day)
-            continue
-        kind = _item_kind(item)
-        if category == "S08T":
-            if _call(item, core.sales_category, "taxable", kind or "standard", day, True) != "S08T":
-                _row_error(item, "経過措置（S08T）は、引下げ期間中に引き渡す飲食料品だけに使える")
-            continue
-        if kind is None:
-            _row_error(item, "品目の区分（標準／飲食料品／新聞）が無いので、税区分を決められない")
-        expected = _call(item, core.sales_category, "taxable", kind, day)
-        if category is None:
-            if doc.is_return:
-                _row_error(item, "元の請求書に紐づかない返品では、税テンプレートを明示する（§5.2）")
-            item.item_tax_template = _template_for(expected, doc.company)
-        elif category != expected:
-            _row_error(
-                item, f"税区分 {category} は、品目の区分と引渡し日 {day} から決まる {expected} と違う"
-            )
+        # 確定時の税区分を記録する。税額の計算と印刷はこの値を使い、確定後は validate が動かないので変わらない（D15）
+        item.set(CATEGORY_FIELD, _prepare_line(doc, item, linked_return) or None)
+
+
+def _prepare_line(doc, item, linked_return):
+    """明細の税区分を決めて検証し、記録する税区分を返す。"""
+    if flt(item.get("distributed_discount_amount")) or flt(item.get("mapped_additional_discount_amount")):
+        _row_error(item, "請求書全体の値引きを割り振った明細は使えない（D12）")
+    day = _delivery_date(doc, item)
+    category = _template_category(item.item_tax_template, doc.company)
+    if category is False:
+        _row_error(item, f"税テンプレート {item.item_tax_template} は、この会社の税区分付きのものではない")
+    if category and category not in core.SALES_RATES and category not in core.SALES_UNTAXED:
+        _row_error(item, f"仕入の税区分 {category} は売上に使えない")
+    if linked_return:
+        # 元の請求書の明細の税区分を引き継ぐ。伝票の日付で決め直さない（§5.2）
+        if not category:
+            _row_error(item, "返品の明細に税テンプレートが無い（元の明細の税区分を引き継ぐ）")
+        _call(item, core.sales_category, "taxable", "standard", day)  # 日付の範囲を確かめる
+        original = item.get("sales_invoice_item") and frappe.db.get_value(
+            "Sales Invoice Item",
+            {"name": item.sales_invoice_item, "parent": doc.return_against},
+            ["item_tax_template", DELIVERY_FIELD, CATEGORY_FIELD],
+            as_dict=True,
+        )
+        if not original:
+            _row_error(item, f"元の請求書 {doc.return_against} の明細と紐づいていない")
+        # 元の明細の確定時の税区分を引き継ぐ（記録の前に確定したものはテンプレートの区分）。
+        # 元と同じテンプレートなら、その後にテンプレートの区分が変わっていても元の記録を使う
+        recorded = original.get(CATEGORY_FIELD) or _template_category(original.item_tax_template, doc.company)
+        if item.item_tax_template != original.item_tax_template and category != recorded:
+            _row_error(item, "返品の税区分は、元の明細と同じにする（§5.2）")
+        if original.get(DELIVERY_FIELD) and getdate(original.get(DELIVERY_FIELD)) != day:
+            _row_error(item, "返品の引渡し日は、元の明細の引渡し日と同じにする（§5.2）")
+        return recorded
+    if category in MANUAL:
+        _call(item, core.sales_category, MANUAL[category], "standard", day)
+        return category
+    kind = _item_kind(item)
+    if category == "S08T":
+        if _call(item, core.sales_category, "taxable", kind or "standard", day, True) != "S08T":
+            _row_error(item, "経過措置（S08T）は、引下げ期間中に引き渡す飲食料品だけに使える")
+        return category
+    if kind is None:
+        _row_error(item, "品目の区分（標準／飲食料品／新聞）が無いので、税区分を決められない")
+    expected = _call(item, core.sales_category, "taxable", kind, day)
+    if category is None:
+        if doc.is_return:
+            _row_error(item, "元の請求書に紐づかない返品では、税テンプレートを明示する（§5.2）")
+        item.item_tax_template = _template_for(expected, doc.company)
+    elif category != expected:
+        _row_error(
+            item, f"税区分 {category} は、品目の区分と引渡し日 {day} から決まる {expected} と違う"
+        )
+    return expected
 
 
 # ---- 2. 税額 ---------------------------------------------------------------------
@@ -176,6 +186,13 @@ def _sales_tax_accounts(company):
     )
     by_number = {row.account_number: row.name for row in rows}
     return {category: by_number[number] for category, number in core.SALES_ACCOUNTS.items() if number in by_number}
+
+
+def _line_category(doc, item):
+    """計算に使う税区分。prepare の後は記録した値、その前（納品書からの作成など）はテンプレートの区分。"""
+    if doc.flags.jp_prepared and item.get(CATEGORY_FIELD):
+        return item.get(CATEGORY_FIELD)
+    return _template_category(item.item_tax_template, doc.company)
 
 
 class JapanTaxesAndTotals(calculate_taxes_and_totals):
@@ -215,7 +232,7 @@ class JapanTaxesAndTotals(calculate_taxes_and_totals):
                 frappe.throw(f"税行の内税・外税が、ひな型 {master} と違う", title="消費税")
         present = {tax.account_head for tax in self.doc.get("taxes")}
         for item in self._items:
-            category = _template_category(item.item_tax_template, self.doc.company)
+            category = _line_category(self.doc, item)
             account = self.jp_accounts.get(category)
             if account and account not in present:
                 self.doc.append(
@@ -233,7 +250,7 @@ class JapanTaxesAndTotals(calculate_taxes_and_totals):
     def jp_compute(self):
         lines, categories = [], []
         for item in self._items:
-            category = _template_category(item.item_tax_template, self.doc.company)
+            category = _line_category(self.doc, item)
             if not category:
                 if self.doc.flags.jp_prepared:
                     _row_error(item, "税テンプレートが無い")

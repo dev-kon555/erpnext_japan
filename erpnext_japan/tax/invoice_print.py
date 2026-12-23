@@ -46,7 +46,8 @@ def qualified_invoice(doc):
 
     lines, amounts, untaxed, dates = [], {}, {}, []
     for item in doc.items:
-        category = categories.get(item.item_tax_template)
+        # 確定時の税区分を使う（D15）。記録の無いもの（下書き、記録の前に確定したもの）だけテンプレートから引く
+        category = item.get("jp_tax_category") or categories.get(item.item_tax_template)
         amount = sign * (item.amount if inclusive else item.net_amount)
         day = item.get("jp_delivery_date")
         if day:
