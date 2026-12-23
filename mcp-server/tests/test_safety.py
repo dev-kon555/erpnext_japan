@@ -44,15 +44,16 @@ async def test_company_tool_visible_with_read_permission(full_client, tmp_path):
     assert await tool_names(server) == {"ping", "get_company_info"}
 
 
-async def test_read_tools_are_marked_read_only(full_client, tmp_path):
-    client, _ = full_client
+async def test_read_tools_are_marked_read_only(manager_client, tmp_path):
+    client, _, _ = manager_client
     server = build_server(client, audit=AuditLog(tmp_path / "audit.jsonl"))
     for tool in await server.list_tools():
-        assert tool.annotations is not None and tool.annotations.read_only_hint is True
+        assert tool.annotations is not None
+        assert tool.annotations.read_only_hint is (tool.name != "close_consumption_tax")
 
 
-def test_write_permission_is_denied_until_checkable(full_client, monkeypatch):
-    """書き込み権限の確認方法が決まるまでは、書き込み系の権限を宣言したツールは公開しない（安全側）。"""
+def test_write_tool_must_be_checked_by_capability(full_client, monkeypatch):
+    """書き込みの道具は、窓口で自分の名前の可否を確かめるものだけ登録できる（D20）。"""
     client, _ = full_client
     monkeypatch.setattr(registry, "ALLOWED_TOOL_NAMES", frozenset({"update_something"}))
 
@@ -60,8 +61,52 @@ def test_write_permission_is_denied_until_checkable(full_client, monkeypatch):
         return "plan"
 
     spec = ToolSpec("update_something", "test", update_something, (Permission("Company", "write"),), writes=True)
-    allowed, denied = select_tools(client, [spec])
-    assert allowed == [] and denied == [spec]
+    with pytest.raises(ToolRegistrationError):
+        select_tools(client, [spec])
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [registry_answer for registry_answer in (
+        None,                                     # 窓口が無い（404）
+        RuntimeError("接続できない"),              # 窓口の呼び出しが失敗した
+        {"close_consumption_tax": False, "get_monthly_tax_check": False},
+        {"close_consumption_tax": "yes", "get_monthly_tax_check": 1},  # 真偽でない答え
+        {},                                       # 答えが無い
+        ["close_consumption_tax"],                # dict でない
+    )],
+)
+async def test_capability_tools_are_hidden_unless_explicitly_true(answer, tmp_path):
+    """窓口が使えない・答えが無い・真でないときは、窓口で確かめる道具を登録しない（失敗したときに開かない）。"""
+    from conftest import UNSET, make_client
+
+    client, _ = make_client({"Company", "GL Entry", "Journal Entry"}, capabilities=UNSET if answer is None else answer)
+    server = build_server(client, audit=AuditLog(tmp_path / "audit.jsonl"))
+    assert await tool_names(server) == {"ping", "get_company_info"}
+
+
+async def test_manager_sees_both_tax_tools(manager_client, tmp_path):
+    client, _, _ = manager_client
+    server = build_server(client, audit=AuditLog(tmp_path / "audit.jsonl"))
+    assert await tool_names(server) == {"ping", "get_company_info", "get_monthly_tax_check", "close_consumption_tax"}
+
+
+async def test_accounts_user_sees_only_monthly_check(tmp_path):
+    from conftest import make_client
+
+    client, _ = make_client({"Company", "GL Entry"}, capabilities={"get_monthly_tax_check": True, "close_consumption_tax": False})
+    server = build_server(client, audit=AuditLog(tmp_path / "audit.jsonl"))
+    assert await tool_names(server) == {"ping", "get_company_info", "get_monthly_tax_check"}
+
+
+def test_tool_count_limit(monkeypatch, full_client):
+    from erpnext_japan_mcp.tools import build_tool_specs
+
+    client, _ = full_client
+    assert len(build_tool_specs(client)) <= registry.MAX_TOOLS
+    monkeypatch.setattr(registry, "ALLOWED_TOOL_NAMES", frozenset({f"tool_{n}" for n in range(21)}))
+    with pytest.raises(ToolRegistrationError):
+        select_tools(client, [ToolSpec(f"tool_{n}", "t", lambda: None) for n in range(21)])
 
 
 async def test_client_only_issues_get_requests(full_client, tmp_path):
@@ -172,4 +217,4 @@ def test_client_has_no_generic_entry_point():
     from erpnext_japan_mcp.client import ERPNextClient
 
     public = {m for m in dir(ERPNextClient) if not m.startswith("_")}
-    assert public == {"close", "logged_user", "can_read", "list_companies"}
+    assert public == {"close", "logged_user", "can_read", "list_companies", "capabilities", "monthly_tax_check", "tax_closing"}

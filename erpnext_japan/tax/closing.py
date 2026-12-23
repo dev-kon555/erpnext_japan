@@ -5,6 +5,9 @@
 2. 期末の Period Closing Voucher を確定するときの判定（振替の確定、仮受・仮払の残高 0、期末の判定）
 """
 
+import hashlib
+import json
+
 import frappe
 from frappe.utils import flt, getdate
 
@@ -115,18 +118,35 @@ def plan_tax_closing(company, fiscal_year, annual_tax):
     )
     for line in result["lines"]:
         line["account_name"] = names[line["account"]]
-    return {"company": company, "fiscal_year": fiscal_year, "posting_date": str(end), "annual_tax": annual_tax,
+    plan = {"company": company, "fiscal_year": fiscal_year, "posting_date": str(end), "annual_tax": annual_tax,
             "judgement": check, **result}
+    plan["plan_id"] = plan_id(plan)
+    return plan
+
+
+def plan_id(plan):
+    """計画の番号。確定する内容（会社・事業年度・日付・年税額・行・差額・未払・未収）から作る短い要約（D20）。"""
+    content = {key: plan[key] for key in ("company", "fiscal_year", "posting_date", "annual_tax", "difference", "payable", "receivable")}
+    content["lines"] = [[line["account"], line["debit"], line["credit"]] for line in plan["lines"]]
+    return hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
 @frappe.whitelist()
-def make_tax_closing(company, fiscal_year, annual_tax, execute=False):
-    """会計の管理者だけが使える。execute が偽なら計画だけを返す（既定）。真なら仕訳を作って確定する。"""
+def make_tax_closing(company, fiscal_year, annual_tax, execute=False, plan_id=None):
+    """会計の管理者だけが使える。execute が偽なら計画だけを返す（既定）。真なら仕訳を作って確定する。
+
+    確定には、計画の結果の plan_id が要る。確定のときにサーバで計画を計算し直し、その番号と一致しなければ断る（D20）。
+    """
     frappe.only_for(MANAGER)
     frappe.has_permission("Company", "read", company, throw=True)
     plan = plan_tax_closing(company, fiscal_year, annual_tax)
     if not frappe.utils.cint(execute):
         return {"executed": False, **plan}
+    if not plan_id or str(plan_id) != plan["plan_id"]:
+        frappe.throw(
+            "計画の番号が無いか、今の内容と合わない（計画の後に請求書などが変わった）。計画を作り直して確かめてから確定する",
+            title="消費税",
+        )
     entry = frappe.get_doc(
         doctype="Journal Entry",
         voucher_type="Journal Entry",
@@ -155,6 +175,8 @@ def check_closing_entry(doc, method=None):
     if getdate(doc.posting_date) != end:
         frappe.throw(f"消費税の期末振替の仕訳の日付は、事業年度 {fiscal_year} の末日（{end}）にする", title="消費税")
     if method == "before_submit":
+        # 同じ会社の確定を一つずつにする。会社の行をロックしてから数えるので、同時に確定しても 2 本にならない（D20）
+        frappe.db.sql("select name from `tabCompany` where name = %s for update", doc.company)
         others = [name for name in closing_entries(doc.company, fiscal_year) if name != doc.name]
         if others:
             frappe.throw(f"{fiscal_year} の消費税の期末振替は確定済み（{others[0]}）", title="消費税")
