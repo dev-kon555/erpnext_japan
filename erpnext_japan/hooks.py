@@ -7,7 +7,10 @@ app_license = "gpl-3.0"
 required_apps = ["erpnext"]
 
 after_install = "erpnext_japan.accounting.setup.create_fields"
-after_migrate = "erpnext_japan.accounting.setup.create_fields"
+after_migrate = [
+    "erpnext_japan.accounting.setup.create_fields",
+    "erpnext_japan.accounting.setup.record_existing_tax_categories",
+]
 
 doc_events = {
     "Company": {

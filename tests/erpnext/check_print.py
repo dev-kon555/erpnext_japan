@@ -151,11 +151,43 @@ check("税額の合計が合わなければ適格請求書と書かない", (qua
 draft = invoice([(STD, 1, 100, D)], submit=False)
 check("下書きは適格請求書として示さない", (qualified_invoice(draft)["title"], qualified_invoice(draft)["valid"]), ("請求書（下書き）", False))
 
+# ---- 確定時の税区分（D15）：確定後にテンプレートが変わっても、印刷値は変わらない ----------------------------
+from erpnext_japan.accounting import setup as japan_setup  # noqa: E402
+
+fixed = invoice([(FOOD, 3, 98, D), (NEWS, 1, 199, D), (STD, 7, 123, D)])
+check("確定時の税区分を明細に記録", [d.jp_tax_category for d in fixed.items], ["S08R", "S08N", "S10"])
+before = qualified_invoice(frappe.get_doc("Sales Invoice", fixed.name))
+before_html = html(frappe.get_doc("Sales Invoice", fixed.name))
+T08R, T08N = template("S08R"), template("S08N")
+frappe.db.set_value("Item Tax Template", T08R, "jp_tax_category", "S10")  # 税率まで変わる誤った変更
+frappe.db.set_value("Item Tax Template", T08N, "jp_tax_category", "S08R")  # 同じ税率の中の変更
+after = qualified_invoice(frappe.get_doc("Sales Invoice", fixed.name))
+check("テンプレートを変えても印刷値は同じ", (after["summary"], [l["mark"] for l in after["lines"]], after["valid"]),
+      (before["summary"], [l["mark"] for l in before["lines"]], True))
+check("テンプレートを変えても印刷の HTML は同じ", html(frappe.get_doc("Sales Invoice", fixed.name)) == before_html, True)
+ret = make_return_doc("Sales Invoice", fixed.name)
+ret.posting_date, ret.set_posting_time = "2026-12-20", 1
+ret.insert()
+check("変更の後の返品は元の税区分を引き継ぐ", [d.jp_tax_category for d in ret.items], ["S08R", "S08N", "S10"])
+check("変更の後の返品の税額は元の区分で計算", sorted((t.account_head.split(" - ")[0], int(t.tax_amount)) for t in ret.taxes if t.tax_amount),
+      [("2150", -86), ("2151", -23), ("2152", -16)])  # 8%：493×8%=39.44→39 を 23.52・15.92 から割り振る
+frappe.db.set_value("Item Tax Template", T08R, "jp_tax_category", "S08R")
+frappe.db.set_value("Item Tax Template", T08N, "jp_tax_category", "S08N")
+check("テンプレートを元に戻した", (template("S08R").startswith("S08R"), template("S08N").startswith("S08N")), (True, True))
+
+# 記録の項目より前に確定した請求書（記録が空）は、移行のときに一度だけ今のテンプレートから埋める
+old = invoice([(FOOD, 1, 100, D), (STD, 1, 100, D)])
+frappe.db.sql("update `tabSales Invoice Item` set jp_tax_category = null where parent = %s", old.name)
+japan_setup.record_existing_tax_categories()
+check("記録の無い確定済みの明細を埋める", frappe.get_all("Sales Invoice Item", filters={"parent": old.name},
+      pluck="jp_tax_category", order_by="idx"), ["S08R", "S10"])
+
 # ---- 6. 無作為の請求書：印刷する税率ごとの値を参照実装と照合 ----------------------------------------
 rng = random.Random(20261225)
 items = {"standard": STD, "food": FOOD, "newspaper": NEWS}
 days = [date(2026, 12, 1), date(2027, 3, 31), date(2027, 4, 1)]
 labels = {10: "10%対象", 8: "8%対象（軽減税率）", 1: "1%対象（飲食料品）"}
+printed = []
 for case in range(CASES):
     inclusive = rng.random() < 0.5
     rows, lines = [], []
@@ -177,7 +209,19 @@ for case in range(CASES):
         raise SystemExit(f"NG 照合 {case}（免税・非課税・不課税）: {lines}\n  印刷: {q['others']}\n  参照: {want_others}")
     if got != want:
         raise SystemExit(f"NG 照合 {case}: {lines} {inclusive}\n  印刷: {got}\n  参照: {want}")
+    printed.append((doc.name, got, sorted((row["label"], row["amount"]) for row in q["others"]),
+                    [line["mark"] for line in q["lines"]]))
 print(f"OK 無作為の請求書 {CASES} 件の印刷する税率ごとの値が参照実装と一致")
+# 確定後にテンプレートの区分を入れ替えても、どの請求書の印刷値も変わらない（D15 の受け入れ条件）
+names = {c: template(c) for c in ("S10", "S08R", "S08N", "S01F", "SNT")}
+for source, target in (("S10", "S08R"), ("S08R", "S01F"), ("S08N", "S10"), ("S01F", "SNT"), ("SNT", "S10")):
+    frappe.db.set_value("Item Tax Template", names[source], "jp_tax_category", target)
+for name, got, others, marks in printed:
+    q = qualified_invoice(frappe.get_doc("Sales Invoice", name))
+    now = (table(q), sorted((row["label"], row["amount"]) for row in q["others"]), [line["mark"] for line in q["lines"]])
+    if now != (got, others, marks) or not q["valid"]:
+        raise SystemExit(f"NG テンプレートの変更で印刷値が変わった {name}\n  前: {(got, others, marks)}\n  後: {now} {q['valid']}")
+print(f"OK テンプレートの区分を入れ替えても、{len(printed)} 件の印刷値は変わらない")
 
 frappe.db.rollback()
 print("すべて OK")
