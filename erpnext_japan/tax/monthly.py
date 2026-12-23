@@ -27,7 +27,12 @@ def _yen(value):
 
 
 def _months(start, end):
-    return (end.year - start.year) * 12 + end.month - start.month + 1
+    """期首の日から締めの日までの月数。期首の日から 1 か月ごとに数え、途中の月も 1 か月とする（12 が上限）。
+
+    例：期首 2026-04-01 なら 2026-06-30 は 3。期首 2026-04-21 なら 2026-05-20 は 1、2026-05-31 は 2、2027-04-20 は 12。
+    """
+    months = (end.year - start.year) * 12 + end.month - start.month + (1 if end.day >= start.day else 0)
+    return max(1, min(12, months))
 
 
 def _accounts(company, numbers):
@@ -51,12 +56,15 @@ def _sales_totals(company, start, end):
 
 
 def _transitional_totals(company, start, end):
-    """期首から締めの日までの、経過措置の課税仕入れの税込の支払対価（仕入先ごと。返品は負で入る）。"""
+    """期首から締めの日までの、経過措置の課税仕入れの税込の支払対価（仕入先ごと。返品は負で入る）。
+
+    上限額は課税仕入れを行った日の属する事業年度で判定するので、請求書の日付ではなく明細の仕入日で振り分ける。
+    """
     rows = frappe.db.sql(
         """
         select invoice.supplier, sum(item.base_amount)
         from `tabPurchase Invoice Item` item join `tabPurchase Invoice` invoice on invoice.name = item.parent
-        where invoice.docstatus = 1 and invoice.company = %s and invoice.posting_date between %s and %s
+        where invoice.docstatus = 1 and invoice.company = %s and item.jp_purchase_date between %s and %s
           and item.jp_credit = '経過措置' and item.jp_tax_category in %s
         group by invoice.supplier
         """,

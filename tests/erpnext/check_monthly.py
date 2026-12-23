@@ -103,7 +103,7 @@ RATES = {"S10": 10, "S08R": 8, "S08N": 8, "S08T": 8, "S01F": 1}
 # ---- 1. 無作為の請求書（2026-04〜2026-12）と、参照実装による期待値 ----------------------------------------
 rng = random.Random(20261228)
 months = [date(2026, m, 15) for m in range(4, 13)]
-expected_totals, expected_month, transitional = {}, {}, {}
+expected_totals, expected_month = {}, {}
 for case in range(CASES):
     posting = rng.choice(months)
     inclusive = rng.random() < 0.5
@@ -129,12 +129,20 @@ for case in range(CASES):
         entry = month.setdefault(category, [0, 0])
         entry[0] += sign * net
         entry[1] += sign * tax
+transitional_by_month = {}
 for case in range(CASES // 3):
     posting = rng.choice(months)
     supplier = rng.choice(UNREG)
     amount = rng.randint(1, 500000)
-    purchase(supplier, [(STD, 1, amount, str(posting))], str(posting))
-    transitional[supplier] = transitional.get(supplier, 0) + amount
+    doc = purchase(supplier, [(STD, 1, amount, str(posting))], str(posting))
+    if rng.random() < 0.2:  # 仕入の返品（同じ月に全部）は累計から差し引く
+        ret = make_return_doc("Purchase Invoice", doc.name)
+        ret.posting_date, ret.set_posting_time, ret.bill_no = str(posting), 1, f"架空-月次返品-{next(SEQ)}"
+        ret.insert()
+        ret.submit()
+        continue
+    by_supplier = transitional_by_month.setdefault(posting.month, {})
+    by_supplier[supplier] = by_supplier.get(supplier, 0) + amount
 
 # ---- 2. 期首からの集計と判定を、参照実装と照合する（締めの月ごと） ----------------------------------------
 for month_end in (date(2026, 6, 30), date(2026, 9, 30), date(2026, 12, 31)):
@@ -145,10 +153,11 @@ for month_end in (date(2026, 6, 30), date(2026, 9, 30), date(2026, 12, 31)):
         if month <= month_end.month:
             for category, (net, _) in categories.items():
                 totals[category] = totals.get(category, 0) + net
-    suppliers = {}
-    for name in frappe.get_all("Purchase Invoice", filters={"company": COMPANY, "docstatus": 1, "posting_date": ("<=", month_end)},
-                               fields=["supplier", "grand_total"]):
-        suppliers[name.supplier] = suppliers.get(name.supplier, 0) + int(name.grand_total)
+    suppliers = {}  # 自分で数えた、返品を差し引いた後の累計
+    for month, by_supplier in transitional_by_month.items():
+        if month <= month_end.month:
+            for supplier, amount in by_supplier.items():
+                suppliers[supplier] = suppliers.get(supplier, 0) + amount
     want = reference.monthly_tax_check(totals, months_elapsed, FY_START, suppliers)
     got = result["check"]
     if {**got, "warnings": len(got["warnings"])} != {**want, "warnings": len(want["warnings"])}:
@@ -166,6 +175,12 @@ for month_end in (date(2026, 6, 30), date(2026, 9, 30), date(2026, 12, 31)):
             entry["tax"] += tax
     check(f"{month_end}：締めの月の税率ごとの対価・税額が参照実装と一致", result["sales"]["by_rate"], want_rate)
     check(f"{month_end}：仮受・仮払消費税の仕訳の動きと請求書の税額が一致", [r for r in result["reconciliation"] if r["difference"]], [])
+
+# ---- 月数（期首が月の途中の会社を含む） ------------------------------------------------------------
+for start, end, want in ((date(2026, 4, 1), date(2026, 6, 30), 3), (date(2026, 4, 1), date(2027, 3, 31), 12),
+                         (date(2026, 4, 21), date(2026, 5, 20), 1), (date(2026, 4, 21), date(2026, 5, 31), 2),
+                         (date(2026, 4, 21), date(2027, 4, 20), 12), (date(2026, 4, 21), date(2026, 4, 30), 1)):
+    check(f"月数：期首 {start}・締め {end} は {want}", monthly._months(start, end), want)
 
 # ---- 3. 請求書以外の仕訳は、差として示す ---------------------------------------------------------------
 accounts = {n: frappe.db.get_value("Account", {"company": COMPANY, "account_number": n}) for n in ("2150", "1110")}
