@@ -73,13 +73,15 @@ def author_kind(item: dict) -> str | None:
 def decide(item: dict, kind: str, is_pr: bool, processed: set[str]) -> tuple[str, str]:
     """(判定, 理由) を返す。判定は would_wake / stop / skip。
 
-    kind は 'issue'（新しい Issue の本文）か 'comment'。
+    kind は 'issue'（新しい Issue・PR の本文）か 'comment'（Issue と PR の会話のコメント）。
+    PR の会話のコメントも Issue のコメントと同じに扱う（2026-12-23 うみ、Issue #28）。
+    新しい PR の本文、PR のレビューとその行ごとのコメントは対象外（後者は読みに行かない）。
     """
     key = f"{kind}:{item.get('id')}"
     if key in processed:
         return "skip", "処理済み"
-    if is_pr:
-        return "skip", "PR（対象外）"
+    if kind == "issue" and is_pr:
+        return "skip", "新しい PR の本文（対象外）"
     who = author_kind(item)
     if who is None:
         return "skip", "指示する人の投稿ではない"
@@ -146,14 +148,6 @@ def get_json(path: str, etag: str | None = None) -> tuple[int, object, str | Non
         raise
 
 
-def is_pull_request(number: int, cache: dict) -> bool:
-    k = str(number)
-    if k not in cache:
-        _, issue, _, _ = get_json(f"/repos/{REPO}/issues/{number}")
-        cache[k] = "pull_request" in issue
-    return cache[k]
-
-
 def record(item: dict, kind: str, number: int, verdict: str, reason: str) -> None:
     log({
         "verdict": verdict,
@@ -182,7 +176,7 @@ def run() -> int:
     since = state.get("since") or iso(started - dt.timedelta(hours=1))
     order = list(state.get("processed", []))  # 古い順
     processed = set(order)
-    pr_cache = state.setdefault("pr_cache", {})
+    state.pop("pr_cache", None)  # 以前の版の名残
     etags = state.setdefault("etags", {})
 
     try:
@@ -195,15 +189,12 @@ def run() -> int:
                 candidates.append((it, "issue", it["number"], "pull_request" in it))
         for c in (comments or []) if s2 == 200 else []:
             n = int(c["issue_url"].rsplit("/", 1)[1])
-            candidates.append((c, "comment", n, None))
+            candidates.append((c, "comment", n, False))
 
         stop = False
         for it, kind, n, is_pr in candidates:
             if f"{kind}:{it.get('id')}" in processed:
                 continue
-            if is_pr is None:
-                # PR かどうかは、指示する人の投稿のときだけ調べる（読み取りの回数を抑える）
-                is_pr = is_pull_request(n, pr_cache) if author_kind(it) else False
             verdict, reason = decide(it, kind, is_pr, processed)
             record(it, kind, n, verdict, reason)
             processed.add(f"{kind}:{it.get('id')}")
