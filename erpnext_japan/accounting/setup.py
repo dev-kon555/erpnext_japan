@@ -5,6 +5,7 @@
 既にある科目・テンプレートは書き換えず、定義との違いを返す。
 """
 
+import click
 import frappe
 from erpnext.accounts import utils as accounts_utils
 from erpnext.accounts.doctype.account.chart_of_accounts import chart_of_accounts as standard_charts
@@ -253,9 +254,21 @@ def _check_currency(company):
 
 
 def add_missing_accounts():
-    """科目表に後から足した科目（未収消費税等など）を、日本向けの科目表の既存の会社に足す。既にある科目は変えない。"""
-    for company in frappe.get_all("Company", filters={"chart_of_accounts": chart_definition.CHART_NAME}, pluck="name"):
-        _create_accounts(company, {"created": 0, "differences": []})
+    """科目表に後から足した科目（未収消費税等など）を、日本向けの科目表の既存の会社に足す。既にある科目は変えない。
+
+    同じ番号の科目が定義と違えば（会社が空き番号を別の用途に使っていたなど）、作らずに違いを知らせる。
+    子会社は除く（setup_company と同じ）。
+    """
+    companies = frappe.get_all(
+        "Company", filters={"chart_of_accounts": chart_definition.CHART_NAME, "parent_company": ("in", ("", None))}, pluck="name"
+    )
+    for company in companies:
+        result = {"created": 0, "differences": []}
+        _create_accounts(company, result)
+        if result["differences"]:
+            message = f"ERPNext Japan: {company} の科目が定義と違う（作らずに残した）：" + "、".join(result["differences"])
+            click.echo(message)
+            frappe.log_error("ERPNext Japan: 科目の違い", message)
 
 
 def record_existing_tax_categories():

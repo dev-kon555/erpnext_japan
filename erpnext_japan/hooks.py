@@ -28,6 +28,10 @@ doc_events = {
     "Period Closing Voucher": {
         "before_submit": "erpnext_japan.tax.closing.check_period_closing",
     },
+    "Journal Entry": {
+        "validate": "erpnext_japan.tax.closing.check_closing_entry",
+        "before_submit": "erpnext_japan.tax.closing.check_closing_entry",
+    },
 }
 
 # 売上請求書の消費税（税ロジック。erpnext_japan/tax/sales_invoice.py）

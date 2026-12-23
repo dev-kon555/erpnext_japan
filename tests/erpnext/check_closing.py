@@ -207,6 +207,17 @@ wrong = int(annual_tax * 0.78)  # 国税だけを入力した誤り
 check("国税だけを入力すると概算との差の警告が出る", (closing.make_tax_closing(COMPANY, FY, wrong)["warning"],
       reference.tax_closing(sales_balances, purchase_balances, INTERIM, wrong, sales_by_rate)["warning"]), (True, True))
 
+fails("年税額に小数は受け付けない", lambda: closing.make_tax_closing(COMPANY, FY, 1000.5), "円の整数")
+
+
+def renamed_account():
+    frappe.db.set_value("Account", account(COMPANY, "1166"), "account_name", "敷金（確認用）")
+    closing.make_tax_closing(COMPANY, FY, annual_tax)
+
+
+fails("番号が同じでも名前が定義と違う科目は使わない", renamed_account, "定義と違う")
+fails("印の付いた仕訳は事業年度の末日だけ", lambda: journal(COMPANY, "2025-07-31", [("1110", 1, 0), ("2150", 0, 1)], jp_tax_closing=FY), "末日")
+
 # ---- 4. 権限：会計の管理者でなければ確定できない ------------------------------------------------------------
 if not frappe.db.exists("User", "closing-user@example.com"):
     user = frappe.get_doc(doctype="User", email="closing-user@example.com", first_name="会計担当", send_welcome_email=0).insert()
@@ -234,8 +245,13 @@ done = closing.make_tax_closing(COMPANY, FY, annual_tax, execute=1)
 march = monthly.monthly_check(COMPANY, FY_END)
 check("月次の確認では、振替を差にしないで分けて示す",
       ([r for r in march["reconciliation"] if r["difference"]], any(r[monthly.CLOSING_LABEL] for r in march["reconciliation"])), ([], True))
+fails("確定済みの事業年度に 2 本目の印の付いた仕訳は確定できない",
+      lambda: journal(COMPANY, str(FY_END), [("1110", 1, 0), ("2150", 0, 1)], jp_tax_closing=FY), "確定済み")
 mid = period_closing(COMPANY, FY_START, date(2025, 9, 30))
 check("事業年度の途中の Period Closing Voucher は止めない", mid.docstatus, 1)
+extra = sale(COMPANY, [(STD, 1, 1000, "2026-03-20")], "2026-03-20")  # 振替の後に請求書を足す
+fails("振替の後に請求書を足すと、残高 0 の条件で期末の締めが止まる", lambda: period_closing(COMPANY, date(2025, 10, 1), FY_END), "残高が 0 でない")
+extra.cancel()
 year_end = period_closing(COMPANY, date(2025, 10, 1), FY_END)
 check("振替の後は期末の締めを確定できる", year_end.docstatus, 1)
 

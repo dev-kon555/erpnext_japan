@@ -18,6 +18,20 @@ CLEARED = (*core.CLOSING_SALES, *core.CLOSING_PURCHASE, core.INTERIM_ACCOUNT)
 MANAGER = "Accounts Manager"
 
 
+def _whole_yen(value):
+    """入力の年税額は円の整数だけを受け付ける（小数を黙って切り捨てない）。"""
+    if isinstance(value, bool):
+        frappe.throw("年税額は円の整数で入れる", title="消費税")
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if text.lstrip("-").isdigit():
+        return int(text)
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    frappe.throw(f"年税額は円の整数で入れる（{value!r}）", title="消費税")
+
+
 def _fiscal_year(name):
     values = frappe.db.get_value("Fiscal Year", name, ["year_start_date", "year_end_date"], as_dict=True)
     if not values:
@@ -26,13 +40,19 @@ def _fiscal_year(name):
 
 
 def _accounts(company):
+    """振替に使う科目。番号だけでなく名前も定義と同じかを確かめる（空き番号を別の用途に使っている会社で、無関係な科目を動かさない）。"""
     numbers = (*CLEARED, core.PAYABLE_ACCOUNT, core.RECEIVABLE_ACCOUNT, core.GAIN_ACCOUNT, core.LOSS_ACCOUNT)
+    defined = {row["code"]: row["name"] for row in chart_definition.accounts() if row["code"] in numbers}
     rows = frappe.get_all("Account", filters={"company": company, "account_number": ("in", list(numbers))},
-                          fields=["name", "account_number"])
+                          fields=["name", "account_number", "account_name"])
     found = {row.account_number: row.name for row in rows}
     missing = sorted(set(numbers) - set(found))
     if missing:
         frappe.throw(f"{company} に科目 {', '.join(missing)} が無い。移行の処理（bench migrate）で科目を足す", title="消費税")
+    different = sorted(f"{row.account_number}（{row.account_name}、定義は {defined[row.account_number]}）"
+                       for row in rows if row.account_name != defined[row.account_number])
+    if different:
+        frappe.throw(f"{company} の科目が定義と違うので、消費税の期末振替に使えない：{'、'.join(different)}", title="消費税")
     return found
 
 
@@ -68,8 +88,7 @@ def plan_tax_closing(company, fiscal_year, annual_tax):
     """期末振替の計画。何も書き込まない。"""
     if frappe.db.get_value("Company", company, "chart_of_accounts") != chart_definition.CHART_NAME:
         frappe.throw(f"{company} は日本向けの科目表の会社ではない", title="消費税")
-    if isinstance(annual_tax, str):
-        annual_tax = int(annual_tax)
+    annual_tax = _whole_yen(annual_tax)
     start, end = _fiscal_year(fiscal_year)
     if existing := closing_entries(company, fiscal_year):
         frappe.throw(f"{fiscal_year} の消費税の期末振替は確定済み（{existing[0]}）。作り直すときは取り消してから", title="消費税")
@@ -105,7 +124,7 @@ def make_tax_closing(company, fiscal_year, annual_tax, execute=False):
     """会計の管理者だけが使える。execute が偽なら計画だけを返す（既定）。真なら仕訳を作って確定する。"""
     frappe.only_for(MANAGER)
     frappe.has_permission("Company", "read", company, throw=True)
-    plan = plan_tax_closing(company, fiscal_year, int(annual_tax))
+    plan = plan_tax_closing(company, fiscal_year, annual_tax)
     if not frappe.utils.cint(execute):
         return {"executed": False, **plan}
     entry = frappe.get_doc(
@@ -125,6 +144,20 @@ def make_tax_closing(company, fiscal_year, annual_tax, execute=False):
     entry.submit()
     entry.add_comment("Comment", f"消費税の期末振替を {frappe.session.user} が確定した。概算との差の警告：{'あり' if plan['warning'] else 'なし'}")
     return {"executed": True, "journal_entry": entry.name, **plan}
+
+
+def check_closing_entry(doc, method=None):
+    """印の付いた仕訳（Journal Entry の validate・before_submit）：日付は事業年度の末日、確定済みは 1 事業年度に 1 本まで。"""
+    fiscal_year = doc.get(MARKER)
+    if not fiscal_year:
+        return
+    _, end = _fiscal_year(fiscal_year)
+    if getdate(doc.posting_date) != end:
+        frappe.throw(f"消費税の期末振替の仕訳の日付は、事業年度 {fiscal_year} の末日（{end}）にする", title="消費税")
+    if method == "before_submit":
+        others = [name for name in closing_entries(doc.company, fiscal_year) if name != doc.name]
+        if others:
+            frappe.throw(f"{fiscal_year} の消費税の期末振替は確定済み（{others[0]}）", title="消費税")
 
 
 def check_period_closing(doc, method=None):
