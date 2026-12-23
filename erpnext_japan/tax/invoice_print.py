@@ -90,6 +90,8 @@ def qualified_invoice(doc):
         title, notice = "請求書", "この会社は日本向けの科目表を使っていないため、適格請求書の記載事項を満たさない"
     elif not REGISTRATION.match(registration):
         title, notice = "請求書", "会社に登録番号（T＋13 桁）が無いため、適格請求書ではない"
+    elif doc.docstatus == 2:
+        title, notice = "請求書（取消済み）", "取り消した請求書のため、適格請求書として交付しない"
     elif doc.docstatus != 1:
         title, notice = "請求書（下書き）", "確定前の請求書のため、適格請求書として交付しない"
     elif not consistent:

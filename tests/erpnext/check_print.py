@@ -138,6 +138,16 @@ check("返還インボイス：題名と元の請求書", (q["title"], q["return
 check("返還インボイス：元の取引年月日と正の金額", ([line["date"] for line in q["lines"]], table(q)),
       (["2026/12/01", "2026/12/01"], [("10%対象", 861, 86), ("8%対象（軽減税率）", 294, 23)]))
 check("印刷に「元の取引年月日」", "元の取引年月日" in html(ret), True)
+cancelled = invoice([(STD, 1, 100, D)])
+cancelled.cancel()
+check("取消済みは適格請求書として示さない", (qualified_invoice(cancelled)["title"], qualified_invoice(cancelled)["valid"]), ("請求書（取消済み）", False))
+odd = make_item("JP-Q-ODD", "標準", "A&B <株> 用品")
+check("名前の記号はエスケープする", "A&amp;B &lt;株&gt; 用品" in html(invoice([(odd, 1, 100, D)])), True)
+q = qualified_invoice(invoice([(STD, 1, 100, D, "SEX"), (STD, 1, 200, D, "SOUT")]))
+check("免税・不課税の表示名", q["others"], [{"label": "免税（輸出等）", "amount": "100円"}, {"label": "不課税", "amount": "200円"}])
+broken = invoice([(STD, 1, 1000, D)])
+broken.taxes[0].tax_amount = 99  # 保存しない。税額の合計が合わない場合の表示だけを確かめる
+check("税額の合計が合わなければ適格請求書と書かない", (qualified_invoice(broken)["title"], qualified_invoice(broken)["valid"]), ("請求書", False))
 draft = invoice([(STD, 1, 100, D)], submit=False)
 check("下書きは適格請求書として示さない", (qualified_invoice(draft)["title"], qualified_invoice(draft)["valid"]), ("請求書（下書き）", False))
 
@@ -159,7 +169,12 @@ for case in range(CASES):
     doc = invoice(rows, inclusive=inclusive, posting="2027-04-15")
     expected = reference.sales_tax(lines, inclusive, "down")
     want = [(labels[rate], v["amount"], v["tax"]) for rate, v in sorted(expected["by_rate"].items(), reverse=True)]
-    got = table(qualified_invoice(doc))
+    q = qualified_invoice(doc)
+    got = table(q)
+    others = {"SEX": "免税（輸出等）", "SNT": "非課税", "SOUT": "不課税"}
+    want_others = sorted((others[c], f"{v['amount']:,}円") for c, v in expected["by_category"].items() if c in others)
+    if sorted((row["label"], row["amount"]) for row in q["others"]) != want_others:
+        raise SystemExit(f"NG 照合 {case}（免税・非課税・不課税）: {lines}\n  印刷: {q['others']}\n  参照: {want_others}")
     if got != want:
         raise SystemExit(f"NG 照合 {case}: {lines} {inclusive}\n  印刷: {got}\n  参照: {want}")
 print(f"OK 無作為の請求書 {CASES} 件の印刷する税率ごとの値が参照実装と一致")
