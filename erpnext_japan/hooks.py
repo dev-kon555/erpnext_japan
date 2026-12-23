@@ -24,6 +24,9 @@ override_doctype_class = {
     "Purchase Invoice": "erpnext_japan.tax.purchase_invoice.JapanPurchaseInvoice",
 }
 
+# 適格請求書の印刷書式「JP Qualified Invoice」が使う（税ロジック。erpnext_japan/tax/invoice_print.py）
+jinja = {"methods": ["erpnext_japan.tax.invoice_print.qualified_invoice"]}
+
 override_whitelisted_methods = {
     "erpnext.accounts.doctype.account.chart_of_accounts.chart_of_accounts.get_charts_for_country": (
         "erpnext_japan.accounting.setup.get_charts_for_country"

@@ -199,7 +199,7 @@ def on_company_update(company, method=None):
     company.reload()
     frappe.msgprint(
         "日本向けの勘定科目表と税テンプレートを登録した。開発中のため、実際の請求にはまだ使えない"
-        "（適格請求書の印刷書式と、月次締めでの確認が、まだ組み込まれていない）。",
+        "（月次締めでの確認が、まだ組み込まれていない）。適格請求書は印刷書式「JP Qualified Invoice」で印刷する。",
         title="ERPNext Japan",
         indicator="orange",
     )
