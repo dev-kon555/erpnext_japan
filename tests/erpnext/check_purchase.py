@@ -423,5 +423,36 @@ for case in range(CASES):
 check("照合した件数が十分", compared >= CASES // 2, True)
 print(f"OK 無作為の仕入請求書 {compared} 件が参照実装と一致")
 
+# ---- 9. 確定後にテンプレートの区分を変えても、確定済みの仕入請求書の税額と記録は変わらず、返品は元の区分で戻す（D15） ----
+rng = random.Random(20261227)
+submitted = []
+for case in range(CASES):
+    rows = []
+    for _ in range(rng.randint(1, 4)):
+        kind, day = rng.choice(list(items)), rng.choice(days)
+        category = reference.purchase_category(kind, reference.expected_purchase_rate(kind, day))
+        rows.append((items[kind], rng.randint(1, 3), rng.choice([rng.randint(1, 500), rng.randint(1, 200000)]), day, category,
+                     rng.choice(["適格", "経過措置", "帳簿のみ", "控除不可"])))
+    doc = invoice(rng.choice([REG, UNREG]), rows, posting="2027-05-15")
+    submitted.append((doc.name, tax_by_number(doc), [int(d.net_amount) for d in doc.items], [d.jp_tax_category for d in doc.items]))
+swap = {c: template(c) for c in ("P10", "P08R", "P08N", "P01F")}
+for source, target in (("P10", "PNT"), ("P08R", "P10"), ("P08N", "P01F"), ("P01F", "P08R")):
+    frappe.db.set_value("Item Tax Template", swap[source], "jp_tax_category", target)
+for index, (name, taxes, nets, recorded) in enumerate(submitted):
+    doc = frappe.get_doc("Purchase Invoice", name)
+    now = (tax_by_number(doc), [int(d.net_amount) for d in doc.items], [d.jp_tax_category for d in doc.items])
+    if now != (taxes, nets, recorded):
+        raise SystemExit(f"NG テンプレートの変更で確定済みの仕入請求書が変わった {name}\n  前: {(taxes, nets, recorded)}\n  後: {now}")
+    if index < 60:  # 返品は元の確定時の区分で計算し、元の税額をちょうど戻す
+        ret = make_return_doc("Purchase Invoice", name)
+        ret.posting_date, ret.set_posting_time, ret.bill_no = "2027-05-20", 1, f"架空-返品-{next(SEQ)}"
+        ret.insert()
+        if tax_by_number(ret) != {k: -v for k, v in taxes.items()} or [d.jp_tax_category for d in ret.items] != recorded:
+            raise SystemExit(f"NG テンプレートの変更の後の返品 {name}\n  元: {taxes} {recorded}\n  返品: {tax_by_number(ret)} {[d.jp_tax_category for d in ret.items]}")
+for source in swap:
+    frappe.db.set_value("Item Tax Template", swap[source], "jp_tax_category", source)
+print(f"OK テンプレートの区分を入れ替えても、確定済みの仕入請求書 {len(submitted)} 件の税額・本体額・記録は変わらず、"
+      f"返品 {min(60, len(submitted))} 件は元の区分で税額をちょうど戻す")
+
 frappe.db.rollback()
 print("すべて OK")
