@@ -101,8 +101,10 @@ def _call(item, function, *args):
 def prepare(doc):
     """保存の前に、明細の税区分を決めて検証する。ERPNext の計算より先に動く。"""
     doc.flags.jp_prepared = True
-    if doc.currency != "JPY":
-        frappe.throw("消費税の計算は、通貨が JPY の請求書だけで行う", title="消費税")
+    if (doc.currency and doc.currency != "JPY") or flt(doc.conversion_rate or 1) != 1:
+        frappe.throw("消費税の計算は、通貨が JPY（換算レート 1）の請求書だけで行う", title="消費税")
+    if frappe.db.get_value("Company", doc.company, "default_currency", cache=True) != "JPY":
+        frappe.throw(f"{doc.company} の通貨が JPY でない", title="消費税")
     if flt(doc.discount_amount) or flt(doc.additional_discount_percentage):
         frappe.throw("請求書全体の値引きは使えない。値引きは明細で、税率ごとに分けて入力する（D12）", title="消費税")
     if doc.taxes_and_charges and not doc.get("taxes"):
@@ -110,7 +112,7 @@ def prepare(doc):
         doc.append_taxes_from_master()
     linked_return = doc.is_return and doc.return_against
     for item in doc.items:
-        if flt(item.get("distributed_discount_amount")):
+        if flt(item.get("distributed_discount_amount")) or flt(item.get("mapped_additional_discount_amount")):
             _row_error(item, "請求書全体の値引きを割り振った明細は使えない（D12）")
         day = _delivery_date(doc, item)
         category = _template_category(item.item_tax_template, doc.company)
@@ -122,7 +124,19 @@ def prepare(doc):
             # 元の請求書の明細の税区分を引き継ぐ。伝票の日付で決め直さない（§5.2）
             if not category:
                 _row_error(item, "返品の明細に税テンプレートが無い（元の明細の税区分を引き継ぐ）")
-            _call(item, core.sales_category, "taxable", "standard", day)  # 日付の範囲だけ確かめる
+            _call(item, core.sales_category, "taxable", "standard", day)  # 日付の範囲を確かめる
+            original = item.get("sales_invoice_item") and frappe.db.get_value(
+                "Sales Invoice Item",
+                {"name": item.sales_invoice_item, "parent": doc.return_against},
+                ["item_tax_template", DELIVERY_FIELD],
+                as_dict=True,
+            )
+            if not original:
+                _row_error(item, f"元の請求書 {doc.return_against} の明細と紐づいていない")
+            if _template_category(original.item_tax_template, doc.company) != category:
+                _row_error(item, "返品の税区分は、元の明細と同じにする（§5.2）")
+            if original.get(DELIVERY_FIELD) and getdate(original.get(DELIVERY_FIELD)) != day:
+                _row_error(item, "返品の引渡し日は、元の明細の引渡し日と同じにする（§5.2）")
             continue
         if category in MANUAL:
             _call(item, core.sales_category, MANUAL[category], "standard", day)
@@ -243,6 +257,12 @@ class JapanTaxesAndTotals(calculate_taxes_and_totals):
                 item.net_rate = flt(item.net_amount / qty, item.precision("net_rate")) if qty else item.net_amount
                 self._set_in_company_currency(item, ["net_rate", "net_amount"])
 
+    def validate_item_tax_template(self):
+        # ERPNext は、品目・品目グループの税テンプレートの一覧から、請求書の日付で有効なものに差し替える。
+        # 税区分は引渡し日で決めるので差し替えさせない（§5.1）。使えるか（無効・ほかの会社）の検査だけ残す
+        if not self.ignore_tax_template_validation:
+            self.validate_item_tax_templates_are_usable()
+
     def determine_exclusive_rate(self):
         # 内税の本体額は jp_compute で決めた。ERPNext の逆算（明細ごと・小数）は使わない
         return
@@ -252,5 +272,6 @@ class JapanTaxesAndTotals(calculate_taxes_and_totals):
         current_tax = float(amount) if tax.account_head == account else 0.0
         current_net = item.net_amount if tax.account_head in item_tax_map else 0.0
         if not tax.get("dont_recompute_tax"):
-            self.set_item_wise_tax(item, tax, 0, current_tax, current_net)
+            rate = self._get_tax_rate(tax, item_tax_map) if tax.account_head == account else 0
+            self.set_item_wise_tax(item, tax, rate, current_tax, current_net)
         return current_net, current_tax

@@ -74,6 +74,7 @@ def test_sales_random():
         negated = core.sales_tax([{**line, "amount": -line["amount"]} for line in lines], inclusive, rounding)
         assert negated["grand_total"] == -result["grand_total"]
         assert all(negated["by_category"][c]["tax"] == -v["tax"] for c, v in result["by_category"].items())
+        assert [line["tax"] for line in negated["lines"]] == [-line["tax"] for line in result["lines"]]
 
 
 def test_purchase_random():

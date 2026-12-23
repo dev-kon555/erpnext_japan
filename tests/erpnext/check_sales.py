@@ -69,10 +69,10 @@ def make_item(code, kind):
     return code
 
 
-def invoice(rows, inclusive=False, posting=POSTING, submit=True, taxes=True, **values):
+def invoice(rows, inclusive=False, posting=POSTING, submit=True, taxes=True, direct=False, **values):
     doc = frappe.get_doc(
         doctype="Sales Invoice", company=COMPANY, customer=CUSTOMER, posting_date=posting,
-        set_posting_time=1, due_date=posting, currency="JPY", **values,
+        set_posting_time=1, due_date=posting, **{"currency": "JPY", **values},
     )
     if taxes:
         doc.taxes_and_charges = tax_template(inclusive)  # 税行は空のまま。ひな型の税行を使うのを確かめる
@@ -81,6 +81,9 @@ def invoice(rows, inclusive=False, posting=POSTING, submit=True, taxes=True, **v
         if rest:
             row["item_tax_template"] = rest[0]
         doc.append("items", row)
+    if direct:  # 保存せずにいきなり提出する（検証が 1 回だけの経路）
+        doc.submit()
+        return doc
     doc.insert()
     if submit:
         doc.submit()
@@ -130,8 +133,9 @@ check("税区分を自動で設定（標準）", doc.items[2].item_tax_template,
 check("§6.1 切り捨て：税行", tax_by_number(doc), {"2151": 29, "2150": 90})
 check("§6.1 切り捨て：合計", (doc.total_taxes_and_charges, doc.grand_total), (119, 1396))
 check("§6.1 仕訳の仮受消費税", gl_tax(doc), {"2151": 29, "2150": 90})
-check("明細ごとの税額の内訳が税行と合う", sum(d.amount for d in frappe.get_all(
-    "Item Wise Tax Detail", filters={"parent": doc.name}, fields=["amount"])), 119)
+details = frappe.get_all("Item Wise Tax Detail", filters={"parent": doc.name, "amount": ("!=", 0)}, fields=["amount", "rate"])
+check("明細ごとの税額の内訳が税行と合う", sum(d.amount for d in details), 119)
+check("明細ごとの内訳の税率は税区分の税率", sorted({d.rate for d in details}), [8, 10])
 FIRST = doc
 
 frappe.db.set_value("Company", COMPANY, "jp_tax_rounding", "四捨五入")
@@ -206,6 +210,31 @@ def wrong_master():
 
 fails("内税のひな型に外税の税行", wrong_master, "ひな型")
 
+fails("JPY 以外の通貨", lambda: invoice([(STD, 1, 100, D)], currency="USD", conversion_rate=150), "JPY")
+row = frappe.get_doc(doctype="Sales Invoice Item", item_code=STD, qty=1, rate=100, jp_delivery_date=D,
+                     mapped_additional_discount_amount=10)
+
+
+def mapped_discount():
+    doc = frappe.get_doc(doctype="Sales Invoice", company=COMPANY, customer=CUSTOMER, posting_date=POSTING,
+                         set_posting_time=1, due_date=POSTING, taxes_and_charges=tax_template(False))
+    doc.append("items", row.as_dict())
+    doc.submit()
+
+
+fails("受注から引き継いだ値引き（いきなり提出）", mapped_discount, "値引き")
+
+# 品目に税テンプレートの一覧（請求書の日付で切り替わる）があっても、引渡し日で決める（§5.1）
+LISTED = make_item("JP-FOOD-LISTED", "飲食料品")
+listed = frappe.get_doc("Item", LISTED)
+listed.append("taxes", {"item_tax_template": template("S08R")})
+listed.append("taxes", {"item_tax_template": template("S01F"), "valid_from": "2027-04-01"})
+listed.save()
+doc = invoice([(LISTED, 1, 1000, "2027-03-31")], posting="2027-04-30", direct=True)
+check("品目の一覧があっても差し替えない（いきなり提出）", (doc.items[0].item_tax_template, tax_by_number(doc)), (template("S08R"), {"2151": 80}))
+doc = invoice([(LISTED, 1, 1000, "2027-03-31")], posting="2027-04-30")
+check("品目の一覧があっても差し替えない（保存してから提出）", tax_by_number(doc), {"2151": 80})
+
 # ---- 6. 税行を指定しない請求書（API）--------------------------------------------------
 doc = invoice([(STD, 3, 333, D), (FOOD, 1, 99, D)], taxes=False)
 check("税行なしでも税率ごとに計算", (tax_by_number(doc), doc.grand_total), ({"2150": 99, "2151": 7}, 999 + 99 + 106))
@@ -220,11 +249,27 @@ ret.submit()
 check("全部の返品：税区分を引き継ぐ", [d.item_tax_template for d in ret.items], [d.item_tax_template for d in FIRST.items])
 check("全部の返品：税額は元と逆符号", tax_by_number(ret), {"2151": -29, "2150": -90})
 check("元と返品の仮受消費税の合計は 0", {k: v + gl_tax(FIRST)[k] for k, v in gl_tax(ret).items()}, {"2151": 0, "2150": 0})
+def changed_return():
+    ret = make_return_doc("Sales Invoice", part.name)
+    ret.items[0].item_tax_template = template("S10")  # 元は S08R の食品
+    ret.posting_date, ret.set_posting_time = POSTING, 1
+    ret.insert()
+
+
+def moved_return():
+    ret = make_return_doc("Sales Invoice", part.name)
+    ret.items[0].jp_delivery_date = "2027-04-10"
+    ret.posting_date, ret.set_posting_time = POSTING, 1
+    ret.insert()
+
+
+part = invoice([(FOOD, 3, 98, D), (STD, 7, 123, D)])
+fails("返品で税区分を変える", changed_return, "元の明細と同じ")
+fails("返品で引渡し日を変える", moved_return, "元の明細の引渡し日")
 fails("紐づかない返品で税区分なし", lambda: invoice([(STD, -1, 100, D)], is_return=1), "明示")
 doc = invoice([(STD, -1, 100, D, template("S10"))], is_return=1)
 check("紐づかない返品で税区分を明示", tax_by_number(doc), {"2150": -10})
 
-part = invoice([(FOOD, 3, 98, D), (STD, 7, 123, D)])
 ret = make_return_doc("Sales Invoice", part.name)
 ret.items = [ret.items[1]]
 ret.items[0].qty = -2
