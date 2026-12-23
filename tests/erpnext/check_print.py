@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""適格請求書の印刷書式の実機確認。deploy/dev/app-check.sh が check_purchase.py の後に実行する。
+
+会社・取引先・品目はすべて架空。最後に rollback する。
+印刷する税率ごとの対価と税額を、参照実装（tests/reference、仕様だけから書いたもの）の結果と照合する。
+"""
+
+import importlib.util
+import os
+import random
+import re
+from datetime import date
+
+import frappe
+from erpnext.controllers.sales_and_purchase_return import make_return_doc
+from frappe.utils.pdf import get_pdf
+
+from erpnext_japan.tax.invoice_print import qualified_invoice
+
+_spec = importlib.util.spec_from_file_location("tax_reference", "../apps/erpnext_japan/tests/reference/tax_reference.py")
+reference = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(reference)
+
+COMPANY = "確認用架空商店株式会社"
+POSTING = "2026-12-15"
+FORMAT = "JP Qualified Invoice"
+CASES = int(os.environ.get("PRINT_CHECK_CASES", "60"))
+
+frappe.init(site="frontend", sites_path=".")
+frappe.connect()
+frappe.set_user("Administrator")
+
+
+def check(label, actual, expected):
+    if actual != expected:
+        raise SystemExit(f"NG {label}\n  実際: {actual!r}\n  期待: {expected!r}")
+    print(f"OK {label}")
+
+
+def template(category):
+    return frappe.get_all("Item Tax Template", filters={"company": COMPANY, "jp_tax_category": category}, pluck="name")[0]
+
+
+def tax_template(inclusive):
+    title = "消費税・売上（内税）" if inclusive else "消費税・売上（外税）"
+    return frappe.db.get_value("Sales Taxes and Charges Template", {"company": COMPANY, "title": title})
+
+
+def make_item(code, kind, name=None):
+    if not frappe.db.exists("Item", code):
+        frappe.get_doc(
+            doctype="Item", item_code=code, item_name=name or code, is_stock_item=0, stock_uom="Nos",
+            item_group=frappe.db.get_value("Item Group", {"is_group": 0}), jp_item_kind=kind,
+        ).insert()
+    return code
+
+
+def invoice(rows, inclusive=False, posting=POSTING, submit=True):
+    doc = frappe.get_doc(doctype="Sales Invoice", company=COMPANY, customer=CUSTOMER, posting_date=posting,
+                         set_posting_time=1, due_date=posting, currency="JPY", taxes_and_charges=tax_template(inclusive))
+    for item, qty, rate, day, *rest in rows:
+        row = {"item_code": item, "qty": qty, "rate": rate, "jp_delivery_date": day}
+        if rest:
+            row["item_tax_template"] = template(rest[0])
+        doc.append("items", row)
+    doc.insert()
+    if submit:
+        doc.submit()
+    return doc
+
+
+def html(doc):
+    return frappe.get_print("Sales Invoice", doc.name, FORMAT, doc=doc)
+
+
+def table(q):
+    return [(row["label"], row["amount_value"], row["tax_value"]) for row in q["summary"]]
+
+
+# ---- 準備 -----------------------------------------------------------------------
+check("印刷書式が入っている", frappe.db.get_value("Print Format", FORMAT, ["doc_type", "standard", "module"]),
+      ("Sales Invoice", "Yes", "ERPNext Japan"))
+if not frappe.db.exists("Fiscal Year", "2027-2028"):
+    frappe.get_doc(doctype="Fiscal Year", year="2027-2028", year_start_date="2027-04-01", year_end_date="2028-03-31").insert()
+CUSTOMER = frappe.get_doc(doctype="Customer", customer_name="架空得意先（印刷）").insert().name
+STD = make_item("JP-Q-STD", "標準", "事務用品")
+FOOD = make_item("JP-Q-FOOD", "飲食料品", "菓子")
+NEWS = make_item("JP-Q-NEWS", "新聞（定期購読）", "日刊紙")
+D = "2026-12-01"
+
+# ---- 1. 登録番号が無い会社は、適格請求書として示さない ----------------------------------------
+frappe.db.set_value("Company", COMPANY, "tax_id", None)
+doc = invoice([(FOOD, 3, 98, D), (FOOD, 1, 77, D), (STD, 7, 123, D), (STD, 1, 45, "2026-12-05")])
+q = qualified_invoice(doc)
+check("登録番号なし：適格請求書と書かない", (q["title"], q["valid"], "登録番号" in q["notice"]), ("請求書", False, True))
+frappe.db.set_value("Company", COMPANY, "tax_id", "T9876543210987")
+q = qualified_invoice(doc)
+
+# ---- 2. 記載事項 ①〜⑥（§5.4、§6.1 の例） ---------------------------------------------
+check("① 発行者と登録番号", (q["title"], q["valid"], q["issuer"], q["registration"]),
+      ("適格請求書", True, COMPANY, "T9876543210987"))
+check("② 取引年月日（明細ごと）と対象期間", ([line["date"] for line in q["lines"]], q["period"]),
+      (["2026/12/01"] * 3 + ["2026/12/05"], "2026/12/01〜2026/12/05"))
+check("③ 軽減税率の「※」", [line["mark"] for line in q["lines"]], ["※", "※", "", ""])
+check("④⑤ 税率ごとの対価と税額（切り捨て）", table(q), [("10%対象", 906, 90), ("8%対象（軽減税率）", 371, 29)])
+check("⑥ 宛名", q["customer"], "架空得意先（印刷）")
+page = html(doc)
+for words in ("適格請求書", "登録番号：T9876543210987", "架空得意先（印刷） 御中", "菓子※", "※は軽減税率対象",
+              "10%対象", "8%対象（軽減税率）", "906円", "90円", "371円", "29円", "1,396円", "2026/12/05"):
+    check(f"印刷に「{words}」", words in page, True)
+# 確認用の環境には Web サーバが無く、ページが参照する外部の CSS・画像を読めない。参照を外して PDF にする
+offline = re.sub(r"<link[^>]*>|<script[^>]*src=[^>]*></script>", "", page)
+offline = re.sub(r"""(src|href)=["']https?://[^"']*["']""", "", offline)
+pdf = get_pdf(offline)
+check("PDF を作れる", pdf[:4], b"%PDF")
+
+# ---- 3. 同じ税率の税区分の合算、1%、非課税 -------------------------------------------
+doc = invoice([(FOOD, 1, 160, "2027-04-10", "S08T"), (NEWS, 1, 199, "2027-04-10"), (FOOD, 1, 40000, "2027-04-10"),
+               (STD, 1, 10000, "2027-04-10"), (STD, 1, 5000, "2027-04-10", "SNT")], posting="2027-04-15")
+q = qualified_invoice(doc)
+check("8% は税区分をまとめて 1 行（S08T と S08N）", table(q), [("10%対象", 10000, 1000), ("8%対象（軽減税率）", 359, 28),
+                                                          ("1%対象（飲食料品）", 40000, 400)])
+check("新聞・経過措置・1% の食品に「※」", [line["mark"] for line in q["lines"]], ["※", "※", "※", "", ""])
+check("非課税は別の行", q["others"], [{"label": "非課税", "amount": "5,000円"}])
+
+# ---- 4. 内税 --------------------------------------------------------------------
+q = qualified_invoice(invoice([(STD, 1, 60000, D), (FOOD, 1, 40000, D)], inclusive=True))
+check("内税：税込の対価と税額（§6.2）", (q["basis"], table(q)), ("税込", [("10%対象", 60000, 5454), ("8%対象（軽減税率）", 40000, 2962)]))
+
+# ---- 5. 返還インボイスと下書き -------------------------------------------------------------
+orig = invoice([(FOOD, 3, 98, D), (STD, 7, 123, D)])
+ret = make_return_doc("Sales Invoice", orig.name)
+ret.posting_date, ret.set_posting_time = "2026-12-20", 1
+ret.insert()
+ret.submit()
+q = qualified_invoice(ret)
+check("返還インボイス：題名と元の請求書", (q["title"], q["return_against"], q["date"]), ("適格返還請求書", orig.name, "2026/12/20"))
+check("返還インボイス：元の取引年月日と正の金額", ([line["date"] for line in q["lines"]], table(q)),
+      (["2026/12/01", "2026/12/01"], [("10%対象", 861, 86), ("8%対象（軽減税率）", 294, 23)]))
+check("印刷に「元の取引年月日」", "元の取引年月日" in html(ret), True)
+draft = invoice([(STD, 1, 100, D)], submit=False)
+check("下書きは適格請求書として示さない", (qualified_invoice(draft)["title"], qualified_invoice(draft)["valid"]), ("請求書（下書き）", False))
+
+# ---- 6. 無作為の請求書：印刷する税率ごとの値を参照実装と照合 ----------------------------------------
+rng = random.Random(20261225)
+items = {"standard": STD, "food": FOOD, "newspaper": NEWS}
+days = [date(2026, 12, 1), date(2027, 3, 31), date(2027, 4, 1)]
+labels = {10: "10%対象", 8: "8%対象（軽減税率）", 1: "1%対象（飲食料品）"}
+for case in range(CASES):
+    inclusive = rng.random() < 0.5
+    rows, lines = [], []
+    for _ in range(rng.randint(1, 7)):
+        kind, day = rng.choice(list(items)), rng.choice(days)
+        qty, rate = rng.randint(1, 5), rng.choice([rng.randint(1, 300), rng.randint(1, 100000)])
+        manual = rng.choice(["SNT", "SOUT", "SEX"]) if rng.random() < 0.15 else None
+        category = manual or reference.sales_category("taxable", kind, day, False)
+        rows.append((items[kind], qty, rate, day, *([manual] if manual else [])))
+        lines.append({"category": category, "amount": qty * rate})
+    doc = invoice(rows, inclusive=inclusive, posting="2027-04-15")
+    expected = reference.sales_tax(lines, inclusive, "down")
+    want = [(labels[rate], v["amount"], v["tax"]) for rate, v in sorted(expected["by_rate"].items(), reverse=True)]
+    got = table(qualified_invoice(doc))
+    if got != want:
+        raise SystemExit(f"NG 照合 {case}: {lines} {inclusive}\n  印刷: {got}\n  参照: {want}")
+print(f"OK 無作為の請求書 {CASES} 件の印刷する税率ごとの値が参照実装と一致")
+
+frappe.db.rollback()
+print("すべて OK")
