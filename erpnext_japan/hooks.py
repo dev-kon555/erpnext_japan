@@ -21,6 +21,7 @@ doc_events = {
 # 売上請求書の消費税（税ロジック。erpnext_japan/tax/sales_invoice.py）
 override_doctype_class = {
     "Sales Invoice": "erpnext_japan.tax.sales_invoice.JapanSalesInvoice",
+    "Purchase Invoice": "erpnext_japan.tax.purchase_invoice.JapanPurchaseInvoice",
 }
 
 override_whitelisted_methods = {
