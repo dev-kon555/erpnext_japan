@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-# Frappe アプリを空のサイトに入れて、実機の確認（tests/erpnext/check_setup.py、check_sales.py、check_purchase.py、check_print.py、check_preview.py）を行う。
+# Frappe アプリを空のサイトに入れて、実機の確認（tests/erpnext/check_setup.py、check_sales.py、check_purchase.py、check_print.py、check_preview.py、check_monthly.py）を行う。
 # 検証環境（erpnext-japan-dev）とは別の一時的な環境を作り、終わったら消す。ポートは公開しない。
 # 名前が固定なので、同時に 2 つは動かせない。
 # 使い方: deploy/dev/app-check.sh   （先に setup.sh でイメージ erpnext-japan-dev:16.60.0 を作っておく）
@@ -58,3 +58,5 @@ fi
   ../env/bin/python ../apps/erpnext_japan/tests/erpnext/check_print.py
 "${COMPOSE[@]}" exec -T -w /home/frappe/frappe-bench/sites -e ADMIN_PASSWORD -e PREVIEW_CHECK_CASES="${PREVIEW_CHECK_CASES:-60}" backend \
   ../env/bin/python ../apps/erpnext_japan/tests/erpnext/check_preview.py
+"${COMPOSE[@]}" exec -T -w /home/frappe/frappe-bench/sites -e MONTHLY_CHECK_CASES="${MONTHLY_CHECK_CASES:-60}" backend \
+  ../env/bin/python ../apps/erpnext_japan/tests/erpnext/check_monthly.py

@@ -260,3 +260,50 @@ def test_lines_sum_matches_category():
             for category, entry in result["by_category"].items():
                 got = sum(line["tax"] for (c, _), line in zip(pairs, result["lines"]) if c == category)
                 assert got == entry["tax"]
+
+
+# --- 月次締めでの確認（monthly_tax_check、D18） ---
+
+FY = date(2026, 4, 1)
+
+
+def monthly(sales=None, months=12, start=FY, transitional=None):
+    return core.monthly_tax_check(sales or {}, months, start, transitional or {})
+
+
+def test_monthly_ratio_boundary():
+    assert monthly({"S10": 95, "SNT": 5})["ratio_at_least_95"] is True
+    assert monthly({"S10": 9499, "SNT": 501})["ratio_at_least_95"] is False
+    assert monthly({"SEX": 95, "SNT": 5, "SOUT": 10**9})["ratio_at_least_95"] is True  # 輸出は分子、不課税は入れない
+    assert monthly({"SOUT": 100})["ratio_at_least_95"] is None
+    assert monthly({"S10": 100, "SNT": -200})["warnings"] == []  # 分母が負なら判定しない
+
+
+def test_monthly_annualize_and_threshold():
+    r = monthly({"S10": 1, "S08R": 0}, months=5)
+    assert r["annualized_taxable_sales"] == 2  # 12 ÷ 5 = 2.4 → 2
+    assert monthly({"S10": 500_000_000})["over_500m"] is False
+    assert monthly({"S10": 250_000_001}, months=6)["over_500m"] is True
+
+
+def test_monthly_cap():
+    assert monthly(start=date(2026, 9, 30))["transitional_cap"] == 1_000_000_000
+    assert monthly(start=date(2026, 10, 1))["transitional_cap"] == 100_000_000
+    r = monthly(start=date(2027, 4, 1), transitional={"乙": 100_000_001, "甲": 100_000_000, "丙": 2 * 10**8})
+    assert r["suppliers_over_cap"] == sorted(["乙", "丙"])
+    assert len(r["warnings"]) == 2
+
+
+def test_monthly_errors():
+    for args, error in (
+        (({"P10": 1}, 12, FY, {}), ValueError),
+        (({"S10": 1.0}, 12, FY, {}), TypeError),
+        (({}, 0, FY, {}), ValueError),
+        (({}, 13, FY, {}), ValueError),
+        (({}, True, FY, {}), TypeError),
+        (({}, 12, datetime(2026, 4, 1), {}), TypeError),
+        (({}, 12, FY, {"": 1}), ValueError),
+        (({}, 12, FY, {"甲": True}), TypeError),
+    ):
+        with pytest.raises(error):
+            core.monthly_tax_check(*args)

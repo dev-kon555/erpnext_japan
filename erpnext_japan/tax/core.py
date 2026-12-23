@@ -302,3 +302,52 @@ def tax_account(category, credit=None):
     if category == "PIMP":
         return "1174"
     return None
+
+
+MONTHLY_TAXABLE = ("S10", "S08R", "S08N", "S08T", "S01F", "SEX")  # 課税売上高（輸出免税を含む）
+CAP_CHANGE = date(2026, 10, 1)  # この日以後に始まる事業年度は、経過措置の上限額が 1億円
+LARGE_SALES = 500_000_000
+
+
+def monthly_tax_check(sales_totals, months, fiscal_year_start, transitional_totals):
+    """月次締めでの確認（設計 §5.5・§3.1、決定記録 D18）。警告を返すだけで、締めは止めない。"""
+    if not isinstance(sales_totals, dict) or not isinstance(transitional_totals, dict):
+        raise TypeError("sales_totals と transitional_totals は dict で渡す")
+    for category, amount in sales_totals.items():
+        _check_code(category, (*SALES_RATES, *SALES_UNTAXED), "税区分")
+        _check_yen(amount, "sales_totals")
+    if isinstance(months, bool) or not isinstance(months, int):
+        raise TypeError("months は整数で渡す")
+    if not 1 <= months <= 12:
+        raise ValueError("months は 1〜12")
+    _check_date(fiscal_year_start, "fiscal_year_start")
+    for supplier, amount in transitional_totals.items():
+        if not isinstance(supplier, str) or not supplier:
+            raise ValueError("仕入先は空でない文字列")
+        _check_yen(amount, "transitional_totals")
+
+    taxable = sum(sales_totals.get(category, 0) for category in MONTHLY_TAXABLE)
+    exempt = sales_totals.get("SNT", 0)
+    denominator = taxable + exempt
+    at_least_95 = None if denominator <= 0 else taxable * 100 >= denominator * 95
+    annualized = taxable * 12 // months
+    cap = 100_000_000 if fiscal_year_start >= CAP_CHANGE else 1_000_000_000
+    over_cap = sorted(supplier for supplier, amount in transitional_totals.items() if amount > cap)
+
+    warnings = []
+    if at_least_95 is False:
+        warnings.append("課税売上割合が 95% 未満。v0.1 の対象外（個別対応方式か一括比例配分方式の計算が要る）")
+    if annualized > LARGE_SALES:
+        warnings.append(f"課税売上高の 12 か月換算 {annualized:,}円が 5億円を超える。v0.1 の対象外")
+    for supplier in over_cap:
+        warnings.append(f"{supplier}：経過措置の仕入れの累計 {transitional_totals[supplier]:,}円が上限 {cap:,}円を超える")
+    return {
+        "taxable_sales": taxable,
+        "exempt_sales": exempt,
+        "ratio_at_least_95": at_least_95,
+        "annualized_taxable_sales": annualized,
+        "over_500m": annualized > LARGE_SALES,
+        "transitional_cap": cap,
+        "suppliers_over_cap": over_cap,
+        "warnings": warnings,
+    }
