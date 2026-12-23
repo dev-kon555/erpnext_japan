@@ -126,6 +126,11 @@ def with_dry_run_and_audit(spec: ToolSpec, audit: AuditLog, user: Callable[[], s
         try:
             result = fn(*args, **kwargs)
         except Exception as exc:
+            if getattr(exc, "outcome_unknown", False):
+                # 時間切れなどで結果が分からない。「確定していない」とは言わない（D20）
+                audit.write("execute.unknown", spec.name, who, arguments, repr(exc))
+                return {"dry_run": False, "executed": None, "outcome": "unknown",
+                        "error": f"{exc}。計画を作り直して、確定済みかどうかを確かめる"}
             audit.write("execute.error", spec.name, who, arguments, repr(exc))
             return {"dry_run": False, "executed": False, "error": str(exc)}
         audit.write("execute.done", spec.name, who, arguments, result)

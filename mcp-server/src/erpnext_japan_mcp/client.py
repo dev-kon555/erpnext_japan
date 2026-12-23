@@ -25,6 +25,12 @@ class PermissionDenied(ERPNextError):
     """ERPNext が権限エラー（HTTP 403）を返した。"""
 
 
+class OutcomeUnknown(ERPNextError):
+    """書き込みの要求の結果が分からない（時間切れ・接続が切れた）。ERPNext 側では確定していることがある。"""
+
+    outcome_unknown = True
+
+
 @dataclass(frozen=True)
 class ERPNextConfig:
     url: str
@@ -63,13 +69,23 @@ class ERPNextClient:
     def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         return self._call("GET", path, params=params)
 
-    def _post(self, path: str, data: dict[str, Any]) -> Any:
-        return self._call("POST", path, data=data)
+    def _post(self, path: str, data: dict[str, Any], timeout: float | None = None) -> Any:
+        return self._call("POST", path, data=data, timeout=timeout)
 
-    def _call(self, verb: str, path: str, params: dict[str, Any] | None = None, data: dict[str, Any] | None = None) -> Any:
+    def _call(self, verb: str, path: str, params: dict[str, Any] | None = None, data: dict[str, Any] | None = None,
+              timeout: float | None = None) -> Any:
         try:
-            resp = self._http.request(verb, path, params=params, data=data)
+            resp = self._http.request(verb, path, params=params, data=data,
+                                      **({"timeout": timeout} if timeout is not None else {}))
+        except (httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
+            if verb == "POST":
+                raise OutcomeUnknown(f"ERPNext の応答が無いまま終わった（結果不明。確定していることがある）: {exc}") from exc
+            raise ERPNextError(f"ERPNext に接続できない: {exc}") from exc
+        except httpx.ConnectError as exc:  # 送る前の失敗は、書き込みも行われていない
+            raise ERPNextError(f"ERPNext に接続できない: {exc}") from exc
         except httpx.HTTPError as exc:
+            if verb == "POST":
+                raise OutcomeUnknown(f"ERPNext との通信が途中で失敗した（結果不明）: {exc}") from exc
             raise ERPNextError(f"ERPNext に接続できない: {exc}") from exc
         if resp.status_code == 403:
             raise PermissionDenied(f"権限がない: {path}")
@@ -107,7 +123,8 @@ class ERPNextClient:
                                 "execute": "1" if execute else "0"}
         if plan_id:
             data["plan_id"] = plan_id
-        return self._post("/api/method/erpnext_japan.tax.closing.make_tax_closing", data)
+        # 確定は仕訳の作成と確定を含むので、既定より長く待つ
+        return self._post("/api/method/erpnext_japan.tax.closing.make_tax_closing", data, timeout=120.0)
 
     def list_companies(self) -> list[dict[str, Any]]:
         """会社の一覧（COMPANY_FIELDS の項目だけ）。"""

@@ -47,8 +47,9 @@ if [ "$(docker wait "${cid}")" != "0" ]; then
   "${COMPOSE[@]}" logs create-site | tail -40
   exit 1
 fi
-# backend はサイトの作成と同時に起動し、作成前のサイトの設定（暗号の鍵なし）を読んでいることがある。
-# 作成の後に起動し直し、API キーの暗号化と復号が同じ鍵になるようにする（check_mcp.py の API キーで必要）。
+# 新しいサイトには、最初に暗号化が要るまで暗号の鍵が無い。起動中の backend が別の鍵を持つと API キーを復号できない
+# （check_mcp.py）。鍵を先に作ってサイトの設定に書き、backend を起動し直して同じ鍵を読ませる。
+"${COMPOSE[@]}" exec -T backend bench --site frontend execute frappe.utils.password.get_encryption_key >/dev/null
 "${COMPOSE[@]}" restart backend
 "${COMPOSE[@]}" up -d websocket frontend
 "${COMPOSE[@]}" exec -T -w /home/frappe/frappe-bench/sites backend \

@@ -117,13 +117,37 @@ wrong = tool(company=COMPANY, fiscal_year=FY, annual_tax=annual_tax, plan_id="00
 check("違う計画の番号はサーバが断る", (wrong["executed"], "計画の番号" in wrong["error"]), (False, True))
 frappe.db.rollback()
 check("断った確定では何も作らない", closing.closing_entries(COMPANY, FY), [])
-done = tool(company=COMPANY, fiscal_year=FY, annual_tax=annual_tax, plan_id=summary["plan_id"], execute=True)
-check("計画の番号つきで確定できる", done["executed"], True)
+# 同じ計画の確定を 2 つ同時に送る（backend は 2 プロセス × 4 スレッドなので、本当に並んで動く）
+import threading  # noqa: E402
+
+barrier, results = threading.Barrier(2), [None, None]
+
+
+def confirm(slot):
+    own_client, own_tools = tools_for(*manager_key)
+    own_tool = registry.with_dry_run_and_audit(own_tools["close_consumption_tax"], AuditLog(audit_path), own_client.logged_user)
+    barrier.wait()
+    results[slot] = own_tool(company=COMPANY, fiscal_year=FY, annual_tax=annual_tax, plan_id=summary["plan_id"], execute=True)
+
+
+threads = [threading.Thread(target=confirm, args=(n,)) for n in range(2)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+executed = sorted(bool(r["executed"]) for r in results)
+check("同時に 2 つ確定しても、確定するのは 1 つだけ", executed, [False, True])
+done = next(r for r in results if r["executed"])
+loser = next(r for r in results if not r["executed"])
+print(f"   （断られた側の理由：{loser['error'][:160]}）")
+check("もう一方は、確定済み、または同時の確定として断られる",
+      "確定済み" in loser["error"] or "同時に別の確定" in loser["error"], True)
 frappe.db.rollback()  # Web サーバが commit した内容を読み直す
-check("確定した仕訳が 1 本ある", closing.closing_entries(COMPANY, FY), [done["result"]["journal_entry"]])
-events = [line for line in audit_path.read_text(encoding="utf-8").splitlines()]
-check("監査ログに確定の前後（と断った確定）が残る", [__import__("json").loads(e)["event"] for e in events],
-      ["execute.start", "execute.error", "execute.start", "execute.error", "execute.start", "execute.done"])
+check("確定した仕訳は 1 本だけ", closing.closing_entries(COMPANY, FY), [done["result"]["journal_entry"]])
+events = [__import__("json").loads(e)["event"] for e in audit_path.read_text(encoding="utf-8").splitlines()]
+check("監査ログに確定の前後（と断った確定）が残る",
+      (events[:4], sorted(events[4:])), (["execute.start", "execute.error", "execute.start", "execute.error"],
+                                         sorted(["execute.start", "execute.start", "execute.done", "execute.error"])))
 again = tool(company=COMPANY, fiscal_year=FY, annual_tax=annual_tax, plan_id=summary["plan_id"], execute=True)
 check("確定済みの事業年度は、同じ番号でも 2 本目を作らない", again["executed"], False)
 print("すべて OK")

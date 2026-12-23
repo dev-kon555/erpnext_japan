@@ -126,7 +126,8 @@ def plan_tax_closing(company, fiscal_year, annual_tax):
 
 def plan_id(plan):
     """計画の番号。確定する内容（会社・事業年度・日付・年税額・行・差額・未払・未収）から作る短い要約（D20）。"""
-    content = {key: plan[key] for key in ("company", "fiscal_year", "posting_date", "annual_tax", "difference", "payable", "receivable")}
+    content = {key: plan[key] for key in ("company", "fiscal_year", "posting_date", "annual_tax", "difference", "payable",
+                                          "receivable", "estimate", "tolerance", "warning")}
     content["lines"] = [[line["account"], line["debit"], line["credit"]] for line in plan["lines"]]
     return hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
@@ -160,8 +161,13 @@ def make_tax_closing(company, fiscal_year, annual_tax, execute=False, plan_id=No
     for line in plan["lines"]:
         entry.append("accounts", {"account": line["account_name"], "debit_in_account_currency": line["debit"],
                                   "credit_in_account_currency": line["credit"]})
-    entry.insert()
-    entry.submit()
+    try:
+        entry.insert()
+        entry.submit()
+    except (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+        # 同時に別の確定が進んでいてロックで待ちきれなかった。内部の誤りにせず、確かめ直しを促す（D20）
+        frappe.db.rollback()
+        frappe.throw("同時に別の確定が進んでいたため、確定しなかった。計画を作り直して、確定済みかどうかを確かめる", title="消費税")
     entry.add_comment("Comment", f"消費税の期末振替を {frappe.session.user} が確定した。概算との差の警告：{'あり' if plan['warning'] else 'なし'}")
     return {"executed": True, "journal_entry": entry.name, **plan}
 
@@ -175,9 +181,15 @@ def check_closing_entry(doc, method=None):
     if getdate(doc.posting_date) != end:
         frappe.throw(f"消費税の期末振替の仕訳の日付は、事業年度 {fiscal_year} の末日（{end}）にする", title="消費税")
     if method == "before_submit":
-        # 同じ会社の確定を一つずつにする。会社の行をロックしてから数えるので、同時に確定しても 2 本にならない（D20）
+        # 同じ会社の確定を一つずつにする（D20）。会社の行をロックしてから、ロックを取る読み込みで数える。
+        # ロックを取らない読み込みは、REPEATABLE READ ではトランザクションの最初の時点の内容を読み、
+        # 先に確定した仕訳が見えないことがある（#43 のレビューの指摘）。for update の読み込みは最新の確定済みを読む。
         frappe.db.sql("select name from `tabCompany` where name = %s for update", doc.company)
-        others = [name for name in closing_entries(doc.company, fiscal_year) if name != doc.name]
+        others = [name for (name,) in frappe.db.sql(
+            """select name from `tabJournal Entry`
+            where company = %s and jp_tax_closing = %s and docstatus = 1 and name != %s for update""",
+            (doc.company, fiscal_year, doc.name or ""),
+        )]
         if others:
             frappe.throw(f"{fiscal_year} の消費税の期末振替は確定済み（{others[0]}）", title="消費税")
 

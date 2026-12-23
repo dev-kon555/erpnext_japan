@@ -88,3 +88,30 @@ async def test_closing_wrong_plan_id_is_refused_by_server(manager_client, tmp_pa
         "company": "検証用架空商事株式会社", "fiscal_year": "2025-2026", "annual_tax": 70500,
         "plan_id": "0000000000000000", "execute": True}))
     assert result["executed"] is False and "計画の番号" in result["error"]
+
+
+async def test_closing_timeout_reports_unknown_not_failure(tmp_path):
+    """確定の要求が時間切れになったら「結果不明」と返し、「確定していない」とは言わない。"""
+    import httpx
+
+    from erpnext_japan_mcp.client import ERPNextClient, ERPNextConfig
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/method/erpnext_japan.tax.closing.make_tax_closing":
+            raise httpx.ReadTimeout("応答が無い", request=request)
+        if path == "/api/method/erpnext_japan.mcp_api.capabilities":
+            return httpx.Response(200, json={"message": {"close_consumption_tax": True, "get_monthly_tax_check": False}})
+        if path == "/api/method/frappe.auth.get_logged_user":
+            return httpx.Response(200, json={"message": "manager@example.com"})
+        return httpx.Response(200, json={"message": 1})
+
+    client = ERPNextClient(ERPNextConfig(url="http://erpnext.test", api_key="k", api_secret="s"), transport=httpx.MockTransport(handler))
+    log = tmp_path / "audit.jsonl"
+    server = _build(client, audit=_AuditLog(log))
+    result = structured(await server.call_tool("close_consumption_tax", {
+        "company": "検証用架空商事株式会社", "fiscal_year": "2025-2026", "annual_tax": 70500,
+        "plan_id": "abc123def4567890", "execute": True}))
+    assert result["executed"] is None and result["outcome"] == "unknown" and "結果不明" in result["error"]
+    events = [json.loads(line)["event"] for line in log.read_text(encoding="utf-8").splitlines()]
+    assert events == ["execute.start", "execute.unknown"]
