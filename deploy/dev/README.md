@@ -27,7 +27,7 @@ deploy/dev/setup.sh
 `setup.sh` は次を順に行います。
 
 1. `.env` が無ければ、乱数のパスワードで作る。
-2. イメージ `erpnext-japan-dev:16.60.0` を作る（`frappe/erpnext:v16.60.0` に日本語フォント `fonts-noto-cjk` を加える）。
+2. イメージ `erpnext-japan-dev:16.60.0` を作る（`frappe/erpnext:v16.60.0` に日本語フォント `fonts-noto-cjk` と、PDF を作る Chromium を加える。Chromium は `install_chromium.py` が版とハッシュを確かめて入れる。決定記録 D17）。
 3. コンテナを起動し、サイト `frontend` の作成を待つ。
 4. セットアップウィザードを、次のダミー会社で完了する。
 
@@ -55,6 +55,7 @@ deploy/dev/verify.sh
 - コンテナの公開先が 127.0.0.1 だけで、LAN の IP からは接続できない
 - セットアップが済み、会社が JPY / Japan、会計年度が 2026-04-01〜2027-03-31
 - 版が Frappe 16.60.2 / ERPNext 16.60.0 で、日本語フォントが入っている
+- backend・queue のコンテナに、実行できる Chromium がある（最初の PDF が失敗しない）
 
 ## 止める・消す
 

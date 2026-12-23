@@ -103,11 +103,9 @@ def pdf_text(session, name):
     params = {"doctype": "Sales Invoice", "name": name, "format": FORMAT, "no_letterhead": 1}
     url = f"{BASE}/api/method/frappe.utils.print_format.download_pdf"
     response = session.get(url, params=params, timeout=180)
+    # やり直さない。空のサイトで最初の PDF の要求が 1 回目から成功することを確かめる（D17 の受け入れ条件）
     if response.status_code != 200:
-        # 最初の 1 回は PDF を作るブラウザ（Chromium）の起動で失敗することがある。理由を記録して 1 回だけやり直す
-        print(f"PDF の 1 回目が失敗した（{response.status_code}）：{response.text[:300]}")
-        response = session.get(url, params=params, timeout=180)
-    response.raise_for_status()
+        raise SystemExit(f"NG 最初の PDF の要求が失敗した（{response.status_code}）：{response.text[:300]}")
     check("PDF のボタンで PDF が返る", (response.headers.get("Content-Type", "").split(";")[0], response.content[:4]),
           ("application/pdf", b"%PDF"))
     text = "".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(response.content)).pages)
@@ -132,7 +130,14 @@ session = requests.Session()
 login = session.post(f"{BASE}/api/method/login", data={"usr": "Administrator", "pwd": os.environ["ADMIN_PASSWORD"]}, timeout=30)
 check("Web サーバにログインできる", login.status_code, 200)
 
-# ---- 1. 見本の請求書：画面と PDF ----------------------------------------------------------
+# ---- 0. PDF 用の Chromium（D17） ------------------------------------------------------------
+from erpnext_japan.printing import ensure_chromium  # noqa: E402
+
+executable = ensure_chromium()
+check("アプリの導入の処理で、実行できる Chromium が用意されている", (bool(executable), bool(executable) and os.access(executable, os.X_OK)),
+      (True, True))
+
+# ---- 1. 見本の請求書：画面と PDF（この PDF が、このサイトで最初の PDF の要求） ----------------------------
 shown, page_html = preview(session, sample.name)
 check("画面の印刷プレビューは印刷書式の値と同じ", shown, expected(sample))
 check("画面の題名・税率ごとの表（8% と 1% と非課税）", (shown["title"], [row[0] for row in shown["summary"]]),

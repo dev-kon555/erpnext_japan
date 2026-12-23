@@ -67,6 +67,12 @@ echo "       Frappe / ERPNext: $versions"
 [ "$versions" = "16.60.2 16.60.0 " ] && ok "Frappe 16.60.2 / ERPNext 16.60.0" || ng "版が想定と違う"
 "${COMPOSE[@]}" exec -T backend fc-list 2>/dev/null | grep -q "Noto Sans CJK" && ok "日本語フォント（Noto Sans CJK）がある" || ng "日本語フォントが無い"
 
+echo "== 5. PDF（Chromium、決定記録 D17）"
+for service in backend queue-short queue-long; do
+  "${COMPOSE[@]}" exec -T "$service" test -x /home/frappe/frappe-bench/chromium/chrome-linux/headless_shell \
+    && ok "$service に実行できる Chromium がある" || ng "$service に実行できる Chromium が無い（最初の PDF が失敗する）"
+done
+
 echo
 if [ "$fail" = "0" ]; then echo "結果: すべて合格"; else echo "結果: 不合格あり"; fi
 exit "$fail"

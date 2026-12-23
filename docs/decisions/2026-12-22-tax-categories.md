@@ -223,3 +223,18 @@
 - **最初の PDF が失敗する**：Frappe 16 は PDF を Chromium で作り、最初に使うときに Chromium を取得する。空のサイトでは、最初の PDF の要求が「Chromium not executable」（417）で失敗し、2 回目から成功する。利用者が最初に PDF のボタンを押すと失敗する。対応の案：(a) 導入の手順（`deploy/dev/setup.sh` など）で Chromium を先に取得する（`frappe.utils.print_utils.setup_chromium`）、(b) この印刷書式の PDF の作成を wkhtmltopdf に固定する。確認では理由を記録して 1 回だけやり直している。
 - **PDF の文字の取り出し**：PDF から文字を取り出すと、一部の漢字（「食」「日」「金」「用」など）が康熙部首の文字（U+2Fxx）になる。見た目は同じだが、PDF の中を「食」で検索すると見つからない。フォント（Noto CJK）と PDF の作成の組合せによるもので、適格請求書の記載事項には影響しない。
 - 単位は英語のまま（「Nos」）。品目の単位の設定の問題で、書式の問題ではない。
+
+## D17. PDF 用の Chromium を導入の手順で先に用意する（2026-12-23、作業単位 15）
+
+**判断**（D16 の案 (a)、2026-12-23 うみ）：
+1. **原因**：Frappe 16.60.2 は、Chromium が無いと最初の PDF の要求のときに取得する。ARM64 では取得した zip に実行権限が無く、Frappe も付けない（x86-64 では付ける）ため、最初の要求が「Chromium not executable」で失敗し、2 回目に権限を付けて成功する。取得先はベンチの中（コンテナの中）なので、backend・queue のコンテナごとに取得し直す。
+2. **Docker（`deploy/dev`）**：イメージを作るときに Chromium を入れる（`deploy/dev/install_chromium.py`）。Frappe と同じ版・同じ取得先・同じ場所（`chromium/chrome-linux/headless_shell`）で、zip の SHA-256 を確かめ、実行権限を付ける。全部のコンテナが同じイメージを使うので、どのコンテナでも最初から PDF を作れる。
+3. **それ以外の導入**（bench を直接使う、今後の MCP の導入の道具から入れる）：アプリの導入・移行のとき（`after_install`・`after_migrate`）に `erpnext_japan.printing.ensure_chromium` が Chromium を用意し、実行権限を付ける。取得できなくても導入は止めない（PDF の要求のときに Frappe がもう一度試す）。
+4. **確認**：`verify.sh` が backend・queue-short・queue-long に実行できる Chromium があることを確かめる。`app-check.sh` の `check_preview.py` は、空のサイトで最初の PDF の要求をやり直さずに出し、1 回目から成功することを確かめる。
+
+**根拠**：Frappe の取得の処理（`frappe/utils/print_utils.py` の `find_or_download_chromium_executable`・`download_chromium`）を読んだ。直す前は、空のサイトで最初の PDF の要求が 417 で失敗した（D16 の確認の記録）。直した後は 1 回目から成功した。
+
+**未解明・注意**：
+- MCP の導入の道具はまだ無い（MCP サーバには読み取りの道具 2 つだけ）。MCP は安全設計で任意のコマンドを実行しないので、Chromium の用意は 3 のアプリの導入の処理に任せる。導入の道具を作るときは、導入の後に PDF を 1 回作って確かめる手順を入れる。
+- 3 の経路（Chromium が無い所で取得して権限を付ける）は、確認用の環境で Chromium を消して試す操作が安全のための検査で止められたため、実機では確かめていない。Docker の経路（2）は確かめた。
+- Frappe を上げて Chromium の版が変わったら、`install_chromium.py` の版とハッシュも変える。
