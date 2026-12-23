@@ -10,3 +10,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 USER frappe
+
+# PDF を作る Chromium を入れる（決定記録 D17）。Frappe は無ければ最初の PDF の要求で取得するが、
+# ARM64 では実行権限を付けず最初の PDF が失敗し、取得先もコンテナごとになる。版とハッシュは install_chromium.py。
+COPY --chown=1000:0 install_chromium.py /tmp/install_chromium.py
+RUN /home/frappe/frappe-bench/env/bin/python /tmp/install_chromium.py && rm /tmp/install_chromium.py

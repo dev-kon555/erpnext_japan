@@ -182,10 +182,11 @@ def sales_tax(lines, inclusive, rounding="down"):
     _check_code(rounding, ("down", "half_up", "up"), "端数処理")
     if not lines:
         raise ValueError("明細が無い")
-    amounts = {}
+    amounts, parsed = {}, []
     for line in lines:
         category, amount = _line(line, (*SALES_RATES, *SALES_UNTAXED))
         amounts[category] = amounts.get(category, 0) + amount
+        parsed.append((category, amount))
 
     by_category = {category: {"amount": amounts[category], "tax": 0} for category in sorted(amounts)}
     by_rate = {}
@@ -199,11 +200,22 @@ def sales_tax(lines, inclusive, rounding="down"):
         for category, share in zip(members, _allocate(tax, member_amounts, rate, inclusive), strict=True):
             by_category[category]["tax"] = share
 
+    # 税区分の税額を、その税区分の明細に割り振る（D11、同じなら入力の順で先の明細）
+    line_tax = [0] * len(parsed)
+    for category, rate in SALES_RATES.items():
+        members = [i for i, (code, _) in enumerate(parsed) if code == category]
+        if not members:
+            continue
+        shares = _allocate(by_category[category]["tax"], [parsed[i][1] for i in members], rate, inclusive)
+        for i, share in zip(members, shares, strict=True):
+            line_tax[i] = share
+
     total_tax = sum(entry["tax"] for entry in by_rate.values())
     total = sum(amounts.values())
     return {
         "by_rate": by_rate,
         "by_category": by_category,
+        "lines": [{"tax": tax} for tax in line_tax],
         "total_tax": total_tax,
         "grand_total": total if inclusive else total + total_tax,
     }
@@ -290,3 +302,117 @@ def tax_account(category, credit=None):
     if category == "PIMP":
         return "1174"
     return None
+
+
+MONTHLY_TAXABLE = ("S10", "S08R", "S08N", "S08T", "S01F", "SEX")  # 課税売上高（輸出免税を含む）
+CAP_CHANGE = date(2026, 10, 1)  # この日以後に始まる事業年度は、経過措置の上限額が 1億円
+LARGE_SALES = 500_000_000
+
+
+def monthly_tax_check(sales_totals, months, fiscal_year_start, transitional_totals):
+    """月次締めでの確認（設計 §5.5・§3.1、決定記録 D18）。警告を返すだけで、締めは止めない。"""
+    if not isinstance(sales_totals, dict) or not isinstance(transitional_totals, dict):
+        raise TypeError("sales_totals と transitional_totals は dict で渡す")
+    for category, amount in sales_totals.items():
+        _check_code(category, (*SALES_RATES, *SALES_UNTAXED), "税区分")
+        _check_yen(amount, "sales_totals")
+    if isinstance(months, bool) or not isinstance(months, int):
+        raise TypeError("months は整数で渡す")
+    if not 1 <= months <= 12:
+        raise ValueError("months は 1〜12")
+    _check_date(fiscal_year_start, "fiscal_year_start")
+    for supplier, amount in transitional_totals.items():
+        if not isinstance(supplier, str) or not supplier:
+            raise ValueError("仕入先は空でない文字列")
+        _check_yen(amount, "transitional_totals")
+
+    taxable = sum(sales_totals.get(category, 0) for category in MONTHLY_TAXABLE)
+    exempt = sales_totals.get("SNT", 0)
+    denominator = taxable + exempt
+    at_least_95 = None if denominator <= 0 else taxable * 100 >= denominator * 95
+    annualized = taxable * 12 // months
+    cap = 100_000_000 if fiscal_year_start >= CAP_CHANGE else 1_000_000_000
+    over_cap = sorted(supplier for supplier, amount in transitional_totals.items() if amount > cap)
+
+    warnings = []
+    if at_least_95 is False:
+        warnings.append("課税売上割合が 95% 未満。v0.1 の対象外（個別対応方式か一括比例配分方式の計算が要る）")
+    if annualized > LARGE_SALES:
+        warnings.append(f"課税売上高の 12 か月換算 {annualized:,}円が 5億円を超える。v0.1 の対象外")
+    for supplier in over_cap:
+        warnings.append(f"{supplier}：経過措置の仕入れの累計 {transitional_totals[supplier]:,}円が上限 {cap:,}円を超える")
+    return {
+        "taxable_sales": taxable,
+        "exempt_sales": exempt,
+        "ratio_at_least_95": at_least_95,
+        "annualized_taxable_sales": annualized,
+        "over_500m": annualized > LARGE_SALES,
+        "transitional_cap": cap,
+        "suppliers_over_cap": over_cap,
+        "warnings": warnings,
+    }
+
+
+CLOSING_SALES = ("2150", "2151", "2152", "2153", "2154")  # 仮受消費税
+CLOSING_PURCHASE = ("1170", "1171", "1172", "1173", "1174", "1175", "1176", "1177")  # 仮払消費税（輸入を含む）
+INTERIM_ACCOUNT, PAYABLE_ACCOUNT, RECEIVABLE_ACCOUNT = "1178", "2133", "1166"
+GAIN_ACCOUNT, LOSS_ACCOUNT = "7140", "7520"
+
+
+def _closing_balances(values, allowed, name):
+    if not isinstance(values, dict):
+        raise TypeError(f"{name} は dict で渡す")
+    for key, amount in values.items():
+        _check_code(key, allowed, name)
+        _check_yen(amount, name)
+    return values
+
+
+def tax_closing(sales_balances, purchase_balances, interim_paid, annual_tax, sales_by_rate):
+    """消費税の期末振替の仕訳の行と、入力した年税額の検査（tax-core-api.md §2.9、決定記録 D19）。"""
+    _closing_balances(sales_balances, CLOSING_SALES, "仮受消費税の科目")
+    _closing_balances(purchase_balances, CLOSING_PURCHASE, "仮払消費税の科目")
+    _check_yen(interim_paid, "interim_paid")
+    _check_yen(annual_tax, "annual_tax")
+    if not isinstance(sales_by_rate, dict):
+        raise TypeError("sales_by_rate は dict で渡す")
+    for rate, amount in sales_by_rate.items():
+        _check_rate(rate)
+        _check_yen(amount, "sales_by_rate")
+
+    lines = []
+
+    def add(account, amount, debit_when_positive):
+        if amount:
+            debit = (amount > 0) == debit_when_positive
+            lines.append({"account": account, "debit": abs(amount) if debit else 0, "credit": 0 if debit else abs(amount)})
+
+    for account in CLOSING_SALES:
+        add(account, sales_balances.get(account, 0), True)
+    for account in CLOSING_PURCHASE:
+        add(account, purchase_balances.get(account, 0), False)
+    add(INTERIM_ACCOUNT, interim_paid, False)
+    payable = max(annual_tax - interim_paid, 0)
+    receivable = max(interim_paid - annual_tax, 0)
+    add(PAYABLE_ACCOUNT, payable, False)
+    add(RECEIVABLE_ACCOUNT, receivable, True)
+    purchase_total = sum(purchase_balances.values())
+    difference = sum(sales_balances.values()) - purchase_total - annual_tax
+    if difference > 0:
+        add(GAIN_ACCOUNT, difference, False)
+    else:
+        add(LOSS_ACCOUNT, -difference, True)
+    if sum(line["debit"] for line in lines) != sum(line["credit"] for line in lines):
+        raise AssertionError("振替の仕訳の借方と貸方が合わない")  # 起きないはずの誤り
+
+    estimate = sum(amount * rate for rate, amount in sales_by_rate.items()) // 100 - purchase_total
+    tolerance = max(abs(estimate) // 100, 10_000)
+    return {
+        "lines": lines,
+        "difference": difference,
+        "payable": payable,
+        "receivable": receivable,
+        "estimate": estimate,
+        "tolerance": tolerance,
+        "warning": abs(annual_tax - estimate) > tolerance,
+    }

@@ -57,3 +57,7 @@ ERPNEXT_URL=http://127.0.0.1:8080 ERPNEXT_API_KEY=$MCP_FULL_API_KEY ERPNEXT_API_
 ```
 
 `MCP_NOPERM_*`（ロールなしのユーザ）で実行すると、`get_company_info` が一覧に出ないことを確かめられます。
+
+## 導入の道具を作るときの注意
+
+PDF を作る Chromium は、MCP からは用意しない（任意のコマンドを実行しない設計のため）。Frappe アプリ `erpnext_japan` の導入・移行の処理が用意する（決定記録 D17）。導入の道具では、導入の後に適格請求書の PDF を 1 回作り、1 回目から成功することを確かめる。

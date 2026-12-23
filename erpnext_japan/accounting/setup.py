@@ -5,6 +5,7 @@
 既にある科目・テンプレートは書き換えず、定義との違いを返す。
 """
 
+import click
 import frappe
 from erpnext.accounts import utils as accounts_utils
 from erpnext.accounts.doctype.account.chart_of_accounts import chart_of_accounts as standard_charts
@@ -44,6 +45,137 @@ def create_fields():
                     "label": "税区分",
                     "options": "\n".join(["", *codes]),
                     "insert_after": "company",
+                }
+            ],
+            # 以下は売上請求書の消費税（erpnext_japan/tax/sales_invoice.py）
+            "Item": [
+                {
+                    "fieldname": "jp_item_kind",
+                    "fieldtype": "Select",
+                    "module": "ERPNext Japan",
+                    "label": "品目の区分（消費税）",
+                    "options": "\n標準\n飲食料品\n新聞（定期購読）",
+                    "insert_after": "item_group",
+                    "description": "税率を決める。飲食料品は酒類・外食を除く。新聞は週 2 回以上発行の定期購読",
+                }
+            ],
+            "Sales Invoice Item": [
+                {
+                    "fieldname": "jp_delivery_date",
+                    "fieldtype": "Date",
+                    "module": "ERPNext Japan",
+                    "label": "引渡し日",
+                    "insert_after": "item_name",
+                    "in_list_view": 1,
+                    "columns": 1,
+                    "description": "税率はこの日で決まる。納品書から作った明細は納品書の日付を引き継ぐ",
+                },
+                {
+                    "fieldname": "jp_tax_category",
+                    "fieldtype": "Data",
+                    "module": "ERPNext Japan",
+                    "label": "確定時の税区分",
+                    "read_only": 1,
+                    "insert_after": "item_tax_template",
+                    "description": "保存・確定のときに、税テンプレートから記録する。確定後は変わらない。印刷はこの値を使う（D15）",
+                }
+            ],
+            # 以下は仕入請求書の消費税（erpnext_japan/tax/purchase_invoice.py）
+            "Supplier": [
+                {
+                    "fieldname": "jp_overseas",
+                    "fieldtype": "Check",
+                    "module": "ERPNext Japan",
+                    "label": "国外の仕入先（消費税）",
+                    "insert_after": "tax_id",
+                    "description": "国内の仕入先は、登録番号（税番号に T＋13 桁）があれば「適格」、無ければ「経過措置」が控除区分の既定値になる。国外は既定値なし",
+                }
+            ],
+            "Purchase Invoice Item": [
+                {
+                    "fieldname": "jp_purchase_date",
+                    "fieldtype": "Date",
+                    "module": "ERPNext Japan",
+                    "label": "仕入日",
+                    "insert_after": "item_name",
+                    "in_list_view": 1,
+                    "columns": 1,
+                    "description": "課税仕入れを行った日。税率の確認と経過措置の割合はこの日で決まる",
+                },
+                {
+                    "fieldname": "jp_credit",
+                    "fieldtype": "Select",
+                    "module": "ERPNext Japan",
+                    "label": "控除区分",
+                    "options": "\n適格\n経過措置\n帳簿のみ\n控除不可",
+                    "insert_after": "jp_purchase_date",
+                    "description": "空なら仕入先から決める。課税仕入れ以外（PNT・POUT・PRC）では空にする",
+                },
+                {
+                    "fieldname": "jp_credit_note",
+                    "fieldtype": "Data",
+                    "module": "ERPNext Japan",
+                    "label": "控除の摘要",
+                    "read_only": 1,
+                    "insert_after": "jp_credit",
+                    "description": "経過措置の明細に「70%控除対象」などを自動で記す",
+                },
+                {
+                    "fieldname": "jp_tax_category",
+                    "fieldtype": "Data",
+                    "module": "ERPNext Japan",
+                    "label": "確定時の税区分",
+                    "read_only": 1,
+                    "insert_after": "item_tax_template",
+                    "description": "保存・確定のときに記録する。確定後は変わらない（D15）",
+                },
+            ],
+            "Purchase Invoice": [
+                {
+                    "fieldname": "jp_stated_taxes",
+                    "fieldtype": "Table",
+                    "module": "ERPNext Japan",
+                    "label": "請求書に記載された消費税額",
+                    "options": "JP Stated Tax",
+                    "insert_after": "taxes",
+                    "no_copy": 1,  # 返品に正の税額が写らないように（返品では返還インボイスの額を負で入力する）
+                    "description": "適格請求書に書かれた税率ごとの税額。あればその額を仮払消費税にする（記載の無い簡易インボイスは空）",
+                }
+            ],
+            # 以下は消費税の期末締め（erpnext_japan/tax/closing.py、決定記録 D19）
+            "Journal Entry": [
+                {
+                    "fieldname": "jp_tax_closing",
+                    "fieldtype": "Link",
+                    "options": "Fiscal Year",
+                    "module": "ERPNext Japan",
+                    "label": "消費税の期末振替（事業年度）",
+                    "insert_after": "voucher_type",
+                    "no_copy": 1,
+                    "description": "消費税の期末振替の仕訳に付ける印。自動の振替では自動で付く。期末の判定を外れた会社が手で振替をしたときは、ここに事業年度を入れる",
+                }
+            ],
+            "Period Closing Voucher": [
+                {
+                    "fieldname": "jp_tax_exception_reason",
+                    "fieldtype": "Small Text",
+                    "module": "ERPNext Japan",
+                    "label": "期末の判定を外れた理由（消費税）",
+                    "insert_after": "remarks",
+                    "no_copy": 1,
+                    "description": "課税売上割合 95% 未満などで、別の手段で計算した場合だけ書く。会計の管理者だけが使える。振替の仕訳と、仮受・仮払消費税の残高 0 は免除しない",
+                }
+            ],
+            "Company": [
+                {
+                    "fieldname": "jp_tax_rounding",
+                    "fieldtype": "Select",
+                    "module": "ERPNext Japan",
+                    "label": "消費税の端数処理（売上）",
+                    "options": "切り捨て\n四捨五入\n切り上げ",
+                    "default": "切り捨て",
+                    "insert_after": "default_currency",
+                    "description": "請求書 1 枚・税率ごとに 1 回。仕入には使わない",
                 }
             ],
         }
@@ -110,7 +242,7 @@ def on_company_update(company, method=None):
     company.reload()
     frappe.msgprint(
         "日本向けの勘定科目表と税テンプレートを登録した。開発中のため、実際の請求にはまだ使えない"
-        "（消費税の端数処理と経過措置の計算が、請求書に組み込まれていない）。",
+        "（月次締めでの確認が、まだ組み込まれていない）。適格請求書は印刷書式「JP Qualified Invoice」で印刷する。",
         title="ERPNext Japan",
         indicator="orange",
     )
@@ -119,6 +251,48 @@ def on_company_update(company, method=None):
 def _check_currency(company):
     if company.default_currency != "JPY":
         frappe.throw("勘定科目表「日本（erpnext_japan）」は、通貨が JPY の会社だけで使える")
+
+
+def add_missing_accounts():
+    """科目表に後から足した科目（未収消費税等など）を、日本向けの科目表の既存の会社に足す。既にある科目は変えない。
+
+    同じ番号の科目が定義と違えば（会社が空き番号を別の用途に使っていたなど）、作らずに違いを知らせる。
+    子会社は除く（setup_company と同じ）。
+    """
+    companies = frappe.get_all(
+        "Company", filters={"chart_of_accounts": chart_definition.CHART_NAME, "parent_company": ("in", ("", None))}, pluck="name"
+    )
+    for company in companies:
+        result = {"created": 0, "differences": []}
+        _create_accounts(company, result)
+        if result["differences"]:
+            message = f"ERPNext Japan: {company} の科目が定義と違う（作らずに残した）：" + "、".join(result["differences"])
+            click.echo(message)
+            frappe.log_error("ERPNext Japan: 科目の違い", message)
+
+
+def record_existing_tax_categories():
+    """確定時の税区分の項目より前に確定・取消した請求書に、税テンプレートの今の区分を一度だけ記録する（D15）。
+
+    日本向けの科目表の会社の、確定済み・取消済みで記録の無い明細だけを埋める。何度実行しても同じ結果になる。
+    """
+    companies = frappe.get_all("Company", filters={"chart_of_accounts": chart_definition.CHART_NAME}, pluck="name")
+    if not companies:
+        return
+    for invoice in ("Sales Invoice", "Purchase Invoice"):
+        if not frappe.db.has_column(f"{invoice} Item", FIELD):
+            continue
+        frappe.db.sql(
+            f"""
+            update `tab{invoice} Item` item
+            join `tab{invoice}` invoice on invoice.name = item.parent
+            join `tabItem Tax Template` template on template.name = item.item_tax_template
+            set item.{FIELD} = template.{FIELD}
+            where invoice.docstatus in (1, 2) and invoice.company in %(companies)s
+              and ifnull(item.{FIELD}, '') = '' and ifnull(template.{FIELD}, '') != ''
+            """,
+            {"companies": companies},
+        )
 
 
 def setup_company(company):

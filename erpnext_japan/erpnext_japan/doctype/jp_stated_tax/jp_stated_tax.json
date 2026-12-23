@@ -1,0 +1,39 @@
+{
+ "actions": [],
+ "creation": "2026-12-23 21:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "rate",
+  "tax"
+ ],
+ "fields": [
+  {
+   "fieldname": "rate",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "税率（%）",
+   "options": "10\n8\n1",
+   "reqd": 1
+  },
+  {
+   "fieldname": "tax",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "記載された消費税額",
+   "reqd": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-23 21:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ERPNext Japan",
+ "name": "JP Stated Tax",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}
