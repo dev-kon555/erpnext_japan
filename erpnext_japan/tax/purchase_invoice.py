@@ -125,6 +125,9 @@ def prepare(doc):
                 _row_error(item, "輸入消費税（PIMP）は仕入請求書では扱わない（v0.1 は未対応）")
             _row_error(item, f"売上の税区分 {category} は仕入に使えない")
         credit = CREDITS.get(item.get(CREDIT_FIELD) or "")
+        if linked_return:
+            # 紐づく返品は、課税・非課税等の判断も含めて元の確定時の税区分で行う（テンプレートの区分が後で変わっても）
+            category = _return_category(doc, item, category)
         if category in core.PURCHASE_UNTAXED:
             if credit:
                 _row_error(item, f"{category} に控除区分は付けない")
@@ -138,7 +141,7 @@ def prepare(doc):
             _row_error(item, "仕入日が無い。請求書の日付では代用しない（tax-categories.md §5.1 の 3）")
         day = getdate(item.get(DATE_FIELD))
         if linked_return:
-            category = _check_return_line(doc, item, category, credit, day)
+            _check_return_line(doc, item, credit, day)
         else:
             category = _check_category(doc, item, category, day)
             if not credit:
@@ -177,8 +180,7 @@ def _check_category(doc, item, category, day):
     return category
 
 
-def _check_return_line(doc, item, category, credit, day):
-    """元の請求書に紐づく返品は、税区分・控除区分・仕入日を元の明細から引き継ぐ（§5.2）。"""
+def _original_line(doc, item):
     original = item.get("purchase_invoice_item") and frappe.db.get_value(
         "Purchase Invoice Item",
         {"name": item.purchase_invoice_item, "parent": doc.return_against},
@@ -187,17 +189,31 @@ def _check_return_line(doc, item, category, credit, day):
     )
     if not original:
         _row_error(item, f"元の請求書 {doc.return_against} の明細と紐づいていない")
-    # 元の確定時の税区分を引き継ぐ。元と同じテンプレートなら、その後に区分が変わっていても元の記録を使う（D15）
+    return original
+
+
+def _return_category(doc, item, category):
+    """紐づく返品の税区分：元の確定時の税区分（記録が無ければ元のテンプレートの区分）を引き継ぐ（§5.2、D15）。
+
+    元と同じテンプレートなら、その後にテンプレートの区分が変わっていても元の記録を使う。
+    別のテンプレートに変えて区分が違えば止める。
+    """
+    original = _original_line(doc, item)
     recorded = original.get(CATEGORY_FIELD) or _template_category(original.item_tax_template, doc.company)
     if item.item_tax_template != original.item_tax_template and category != recorded:
         _row_error(item, "返品の税区分は、元の明細と同じにする（§5.2）")
+    if recorded not in core.PURCHASE_RATES and recorded not in core.PURCHASE_UNTAXED:
+        _row_error(item, f"元の明細の税区分 {recorded} は仕入の税区分ではない")
+    return recorded
+
+
+def _check_return_line(doc, item, credit, day):
+    """元の請求書に紐づく返品は、控除区分・仕入日を元の明細から引き継ぐ（§5.2）。"""
+    original = _original_line(doc, item)
     if CREDITS.get(original.get(CREDIT_FIELD) or "") != credit:
         _row_error(item, "返品の控除区分は、元の明細と同じにする（§5.2）")
     if original.get(DATE_FIELD) and getdate(original.get(DATE_FIELD)) != day:
         _row_error(item, "返品の仕入日は、元の明細と同じにする（§5.2）")
-    if recorded not in core.PURCHASE_RATES:
-        _row_error(item, f"元の明細の税区分 {recorded} は課税仕入れではない")
-    return recorded
 
 
 # ---- 2. 税額 ---------------------------------------------------------------------
