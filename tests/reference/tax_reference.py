@@ -332,9 +332,31 @@ def sales_tax(lines, inclusive, rounding="down"):
     return {
         "by_rate": by_rate,
         "by_category": by_category,
+        "lines": _sales_line_tax(lines, by_category, inclusive),
         "total_tax": total_tax,
         "grand_total": total_amount if inclusive else total_amount + total_tax,
     }
+
+
+def _sales_line_tax(lines, by_category, inclusive):
+    """税区分の税額を、その税区分の明細に割り振る（API §2.5 の lines、§3 の 2 と 4）。
+
+    要素は明細、T = T0 = by_category の tax、E = 0。小数部分が同じなら入力の順で
+    先の明細を優先し、手順 2 の「最初の 0円でない要素」も入力の順で決める。
+    課税売上以外の明細は 0円。
+    """
+    line_tax = [0 for _ in lines]
+    for category, entry in by_category.items():
+        rate = SALES_RATE[category]
+        if rate is None:
+            continue
+        members = [i for i, line in enumerate(lines) if line["category"] == category]
+        amounts = [lines[i]["amount"] for i in members]
+        values = [_tax_before_rounding(a, rate, inclusive) for a in amounts]
+        tax = entry["tax"]
+        for i, share in zip(members, _allocate(tax, tax, amounts, values)):
+            line_tax[i] = share
+    return [{"tax": tax} for tax in line_tax]
 
 
 def _check_purchase_line(line, inclusive):

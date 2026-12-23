@@ -46,6 +46,42 @@ def create_fields():
                     "insert_after": "company",
                 }
             ],
+            # 以下は売上請求書の消費税（erpnext_japan/tax/sales_invoice.py）
+            "Item": [
+                {
+                    "fieldname": "jp_item_kind",
+                    "fieldtype": "Select",
+                    "module": "ERPNext Japan",
+                    "label": "品目の区分（消費税）",
+                    "options": "\n標準\n飲食料品\n新聞（定期購読）",
+                    "insert_after": "item_group",
+                    "description": "税率を決める。飲食料品は酒類・外食を除く。新聞は週 2 回以上発行の定期購読",
+                }
+            ],
+            "Sales Invoice Item": [
+                {
+                    "fieldname": "jp_delivery_date",
+                    "fieldtype": "Date",
+                    "module": "ERPNext Japan",
+                    "label": "引渡し日",
+                    "insert_after": "item_name",
+                    "in_list_view": 1,
+                    "columns": 1,
+                    "description": "税率はこの日で決まる。納品書から作った明細は納品書の日付を引き継ぐ",
+                }
+            ],
+            "Company": [
+                {
+                    "fieldname": "jp_tax_rounding",
+                    "fieldtype": "Select",
+                    "module": "ERPNext Japan",
+                    "label": "消費税の端数処理（売上）",
+                    "options": "切り捨て\n四捨五入\n切り上げ",
+                    "default": "切り捨て",
+                    "insert_after": "default_currency",
+                    "description": "請求書 1 枚・税率ごとに 1 回。仕入には使わない",
+                }
+            ],
         }
     )
 
@@ -110,7 +146,7 @@ def on_company_update(company, method=None):
     company.reload()
     frappe.msgprint(
         "日本向けの勘定科目表と税テンプレートを登録した。開発中のため、実際の請求にはまだ使えない"
-        "（消費税の端数処理と経過措置の計算が、請求書に組み込まれていない）。",
+        "（仕入請求書の経過措置と記載税額、適格請求書の印刷書式が、まだ組み込まれていない）。",
         title="ERPNext Japan",
         indicator="orange",
     )

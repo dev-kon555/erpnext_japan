@@ -109,6 +109,19 @@ item = frappe.get_doc(
     stock_uom=frappe.db.get_value("UOM", {}), is_stock_item=0,
 ).insert().name
 customer = frappe.get_doc(doctype="Customer", customer_name="架空得意先").insert().name
+# 売上は品目の区分と引渡し日で税区分を検証する（erpnext_japan/tax/sales_invoice.py）。税区分に合う品目と日付を使う
+kinds = {}
+for number, kind in enumerate(("標準", "飲食料品", "新聞（定期購読）")):
+    kinds[kind] = frappe.get_doc(
+        doctype="Item", item_code=f"CHECK-KIND-{number}", jp_item_kind=kind,
+        item_group=frappe.db.get_value("Item Group", {"is_group": 0}), stock_uom=frappe.db.get_value("UOM", {}),
+        is_stock_item=0,
+    ).insert().name
+SALE_LINE = {
+    "S10": ("標準", "2026-12-01"), "S08R": ("飲食料品", "2026-12-01"), "S08N": ("新聞（定期購読）", "2026-12-01"),
+    "S08T": ("飲食料品", "2027-04-10"), "S01F": ("飲食料品", "2027-04-10"),
+    "SEX": ("標準", "2026-12-01"), "SNT": ("標準", "2026-12-01"), "SOUT": ("標準", "2026-12-01"),
+}
 supplier = frappe.get_doc(doctype="Supplier", supplier_name="架空仕入先").insert().name
 
 
@@ -118,7 +131,11 @@ def invoice(doctype, lines, title):
     doc.update({"customer": customer} if doctype == "Sales Invoice" else {"supplier": supplier, "bill_no": title})
     for category, amount in lines:
         template = frappe.db.get_value("Item Tax Template", {"company": COMPANY, setup.FIELD: category})
-        doc.append("items", {"item_code": item, "qty": 1, "rate": amount, "item_tax_template": template})
+        row = {"item_code": item, "qty": 1, "rate": amount, "item_tax_template": template}
+        if doctype == "Sales Invoice":
+            kind, day = SALE_LINE[category]
+            row |= {"item_code": kinds[kind], "jp_delivery_date": day}
+        doc.append("items", row)
     doc.taxes_and_charges = frappe.db.get_value(
         doctype.replace("Invoice", "Taxes and Charges Template"), {"company": COMPANY, "title": title}
     )
