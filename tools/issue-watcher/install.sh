@@ -9,6 +9,8 @@
 #   sudo sh install.sh disable                           # 段階 1 を無効にする（段階 0 に戻る）
 #   sudo sh install.sh uninstall                         # 取り外す
 set -eu
+# ロケールに左右されないようにする（UTF-8 のロケールでは、変数名の読み方や [0-9a-f] の範囲が変わる）
+export LC_ALL=C
 
 D="/Library/Application Support/erpnext-japan/issue-watcher"
 PLIST="local.erpnext-japan.issue-watcher.plist"
@@ -22,7 +24,9 @@ fi
 case "${1:-}" in
   enable)
     [ -f "$D/launcher.py" ] || { echo "先に install を実行してください" >&2; exit 1; }
-    touch "$D/ENABLE_STAGE1" && chown root:wheel "$D/ENABLE_STAGE1" && chmod 644 "$D/ENABLE_STAGE1"
+    touch "$D/ENABLE_STAGE1"
+    chown root:wheel "$D/ENABLE_STAGE1"
+    chmod 644 "$D/ENABLE_STAGE1"
     echo "段階 1 を有効にした。次の確認（3 分以内）から、指示の投稿で Claude を起こす。"
     exit 0 ;;
   disable)
@@ -39,7 +43,7 @@ esac
 
 SHA="${2:-}"
 case "$SHA" in
-  *[!0-9a-f]*|"") echo "コミットの SHA（40 桁の小文字の 16 進）を指定してください" >&2; exit 1 ;;
+  *[!0123456789abcdef]*|"") echo "コミットの SHA（40 桁の小文字の 16 進）を指定してください" >&2; exit 1 ;;
 esac
 [ "${#SHA}" = 40 ] || { echo "コミットの SHA は 40 桁で指定してください" >&2; exit 1; }
 
@@ -49,7 +53,7 @@ STATUS=$(curl -fsSL --proto '=https' --max-time 60 \
   | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')
 case "$STATUS" in
   identical|behind) ;;
-  *) echo "コミット $SHA は main から辿れない（compare の結果：$STATUS）。置かない" >&2; exit 1 ;;
+  *) echo "コミット $SHA は main から辿れない（compare の結果：${STATUS}）。置かない" >&2; exit 1 ;;
 esac
 
 # root だけが読み書きできる一時フォルダに、そのコミットのファイルを取ってくる
@@ -81,7 +85,7 @@ for f in $FILES; do
     fi
   else
     CHANGED=1
-    echo "---- 新しく置く：$f（$(wc -l < "$TMP/$f" | tr -d ' ') 行。中身は GitHub のコミットの画面で確かめる）"
+    echo "---- 新しく置く：${f}（$(wc -l < "$TMP/$f" | tr -d ' ') 行。中身は GitHub のコミットの画面で確かめる）"
   fi
 done
 if [ "$CHANGED" = 0 ]; then
