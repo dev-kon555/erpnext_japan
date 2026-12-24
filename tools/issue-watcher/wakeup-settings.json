@@ -1,0 +1,59 @@
+{
+  "disableAllHooks": false,
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Read(//Users/erpdev/erpnext_japan-auto/**)"
+    ],
+    "deny": [
+      "Edit",
+      "Write",
+      "NotebookEdit",
+      "WebFetch",
+      "WebSearch",
+      "Read(~/.ssh/**)",
+      "Read(~/.config/**)",
+      "Read(~/Library/**)",
+      "Read(~/erpnext_japan/**)",
+      "Read(~/.*)",
+      "Bash(gh api * -*)",
+      "Bash(gh api *=*)",
+      "Bash(gh issue comment * -R*)",
+      "Bash(gh issue comment * --repo*)",
+      "Bash(gh issue comment * -F*)",
+      "Bash(gh issue comment * --body-file*)",
+      "Bash(gh issue comment * --edit-last*)",
+      "Bash(gh issue comment * --delete-last*)",
+      "Bash(gh issue comment * --create-if-none*)",
+      "Bash(gh issue comment * -w*)",
+      "Bash(gh issue comment * --web*)",
+      "Bash(gh issue comment * -e*)",
+      "Bash(gh issue comment * --editor*)",
+      "Bash(gh * -R*)",
+      "Bash(gh * --repo*)",
+      "Bash(gh * --web*)",
+      "Bash(gh api *'*)",
+      "Bash(gh api *\"*)",
+      "Bash(gh api *\\\\*)",
+      "Bash(gh * '-*)",
+      "Bash(gh * \"-*)",
+      "Bash(gh * \\\\-*)",
+      "Bash(gh issue view * -w*)",
+      "Bash(gh pr view * -w*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I '/Library/Application Support/erpnext-japan/issue-watcher/hook.py'",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
