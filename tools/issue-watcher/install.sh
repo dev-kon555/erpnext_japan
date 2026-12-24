@@ -60,7 +60,14 @@ for f in $FILES; do
   curl -fsSL --proto '=https' --max-time 60 "$RAW/$f" -o "$TMP/$f"
 done
 
-# 今置いてあるものとの差分を見せ、オーナーの確認を取る（制御文字は cat -v で見える形にする）
+# 今置いてあるものとの差分を見せ、オーナーの確認を取る
+# 端末の表示を偽装されないよう、制御文字と文字の向きを変える Unicode の文字だけを \x{..} の形にする（日本語はそのまま）
+show() {
+  /usr/bin/python3 -I -c 'import sys,re
+d = sys.stdin.buffer.read().decode("utf-8", "replace")
+d = re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]", lambda m: "\\x{%x}" % ord(m.group()), d)
+sys.stdout.buffer.write(d.encode("utf-8"))'
+}
 echo "コミット $SHA のファイル："
 ( cd "$TMP" && shasum -a 256 $FILES )
 CHANGED=0
@@ -70,11 +77,11 @@ for f in $FILES; do
     if ! cmp -s "$CUR" "$TMP/$f"; then
       CHANGED=1
       echo "---- 変わる：$f"
-      diff -u "$CUR" "$TMP/$f" | cat -v || true
+      diff -u "$CUR" "$TMP/$f" | show || true
     fi
   else
     CHANGED=1
-    echo "---- 新しく置く：$f（$(wc -l < "$TMP/$f" | tr -d ' ') 行）"
+    echo "---- 新しく置く：$f（$(wc -l < "$TMP/$f" | tr -d ' ') 行。中身は GitHub のコミットの画面で確かめる）"
   fi
 done
 if [ "$CHANGED" = 0 ]; then

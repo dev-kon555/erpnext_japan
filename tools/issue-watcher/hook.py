@@ -30,7 +30,7 @@ REPO = "dev-kon555/erpnext_japan"
 MAX_COMMENTS = 2  # 1 回の起動で元の Issue に書けるコメントの数
 REPORT_HEADER = "## 受領（自動起動・段階 1）"  # 報告の最初の行（人が指示と取り違えないように）
 READ_TOOLS = {"Read", "Grep", "Glob"}
-LOCK_TRIES = 100  # 0.2 秒 × 100 = 最長 20 秒
+LOCK_TRIES = 50  # 0.2 秒 × 50 = 最長 10 秒（gitleaks の 30 秒と合わせて、hook の時間切れ 60 秒に余裕を残す）
 
 # 引用の外で使えない文字（つなぎ、置き換え、書き出し、展開、ワイルドカード、改行）
 UNQUOTED_FORBIDDEN = set(";|&`$()<>\\*?[]{}~#!\n\r")

@@ -77,8 +77,12 @@ def test_settings_file():
     for d in ("Bash(gh api * -*)", "Bash(gh api *=*)", "Bash(gh issue comment * -R*)",
               "Bash(gh issue comment * --edit-last*)", "Read(~/.ssh/**)"):
         assert d in s["permissions"]["deny"]
-    # 広すぎる拒否（正しい報告の本文まで断るもの）は置かない
+    for d in ("Bash(gh * -R*)", "Bash(gh * --repo*)", "Bash(gh api *'*)", "Bash(gh * '-*)"):
+        assert d in s["permissions"]["deny"]
+    # 広すぎる拒否（正しい報告の本文まで断るもの）は置かない。
+    # タブを含むルールは空白と同じに扱われ、gh のすべてのフラグに当たってしまう（実物で確かめた）。
     assert not any(x.startswith("Bash(* ") for x in s["permissions"]["deny"])
+    assert not any("\t" in x for x in s["permissions"]["deny"])
     hook = s["hooks"]["PreToolUse"][0]
     assert hook["matcher"] == "*"
     assert str(L.INSTALL_DIR / "hook.py") in hook["hooks"][0]["command"]

@@ -33,7 +33,16 @@
       "Bash(gh issue comment * -w*)",
       "Bash(gh issue comment * --web*)",
       "Bash(gh issue comment * -e*)",
-      "Bash(gh issue comment * --editor*)"
+      "Bash(gh issue comment * --editor*)",
+      "Bash(gh * -R*)",
+      "Bash(gh * --repo*)",
+      "Bash(gh * --web*)",
+      "Bash(gh api *'*)",
+      "Bash(gh api *\"*)",
+      "Bash(gh api *\\\\*)",
+      "Bash(gh * '-*)",
+      "Bash(gh * \"-*)",
+      "Bash(gh * \\\\-*)"
     ]
   },
   "hooks": {
