@@ -224,7 +224,7 @@ if not frappe.db.exists("User", "closing-user@example.com"):
     user.add_roles("Accounts User")
 frappe.set_user("closing-user@example.com")
 try:
-    closing.make_tax_closing(COMPANY, FY, annual_tax, execute=1)
+    closing.make_tax_closing(COMPANY, FY, annual_tax, execute=1, plan_id=plan["plan_id"])
 except frappe.PermissionError:
     print("OK 会計の管理者でない利用者は振替を確定できない")
 else:
@@ -233,7 +233,13 @@ finally:
     frappe.set_user("Administrator")
 
 # ---- 5. 確定 → 残高 0 → 取り消すと再び止まる → 作り直す → 期末の締め ---------------------------------------------
-done = closing.make_tax_closing(COMPANY, FY, annual_tax, execute=1)
+fails("計画の番号が無ければ確定しない", lambda: closing.make_tax_closing(COMPANY, FY, annual_tax, execute=1), "計画の番号")
+late = sale(COMPANY, [(STD, 1, 5000, "2026-03-25")], "2026-03-25")  # 計画の後に請求書が増える
+fails("計画の後に内容が変わると、古い計画の番号では確定しない",
+      lambda: closing.make_tax_closing(COMPANY, FY, annual_tax, execute=1, plan_id=plan["plan_id"]), "合わない")
+late.cancel()
+check("内容が戻れば計画の番号も同じ", closing.make_tax_closing(COMPANY, FY, annual_tax)["plan_id"], plan["plan_id"])
+done = closing.make_tax_closing(COMPANY, FY, annual_tax, execute=1, plan_id=plan["plan_id"])
 names = {n: account(COMPANY, n) for n in (*closing.CLEARED, "2133")}
 left = {n: v for n, v in closing._balances(COMPANY, names, FY_END).items() if v and n != "2133"}
 check("確定すると仮受・仮払・中間納付の残高が 0", left, {})
@@ -241,7 +247,8 @@ check("未払消費税等は年税額 − 中間納付", closing._balances(COMPA
 fails("確定済みの事業年度は作り直せない（取り消すまで）", lambda: closing.make_tax_closing(COMPANY, FY, annual_tax), "確定済み")
 frappe.get_doc("Journal Entry", done["journal_entry"]).cancel()
 fails("振替を取り消すと期末の締めは再び止まる", lambda: period_closing(COMPANY, FY_START, FY_END), "期末振替の仕訳が確定していない")
-done = closing.make_tax_closing(COMPANY, FY, annual_tax, execute=1)
+replan = closing.make_tax_closing(COMPANY, FY, annual_tax)
+done = closing.make_tax_closing(COMPANY, FY, annual_tax, execute=1, plan_id=replan["plan_id"])
 march = monthly.monthly_check(COMPANY, FY_END)
 check("月次の確認では、振替を差にしないで分けて示す",
       ([r for r in march["reconciliation"] if r["difference"]], any(r[monthly.CLOSING_LABEL] for r in march["reconciliation"])), ([], True))
@@ -264,6 +271,14 @@ journal(OUT, str(FY_END), [("2150", 100_000, 0), ("2133", 0, 100_000)], jp_tax_c
 fails("理由が無ければ期末の締めを確定できない", lambda: period_closing(OUT, FY_START, FY_END), "理由を書けば")
 done_out = period_closing(OUT, FY_START, FY_END, jp_tax_exception_reason="課税売上割合 95% 未満。個別対応方式で別に計算した（確認用）")
 check("会計の管理者が理由を書けば、期末の判定だけを免除して確定できる", done_out.docstatus, 1)
+
+# ---- 7. MCP の窓口（D20）：使えるかどうかだけを返す --------------------------------------------------------
+from erpnext_japan import mcp_api  # noqa: E402
+
+check("会計の管理者は両方使える", mcp_api.capabilities(), {"get_monthly_tax_check": True, "close_consumption_tax": True})
+frappe.set_user("closing-user@example.com")
+check("会計の担当者（管理者でない）は月次の確認だけ", mcp_api.capabilities(), {"get_monthly_tax_check": True, "close_consumption_tax": False})
+frappe.set_user("Administrator")
 
 frappe.db.rollback()
 print("すべて OK")

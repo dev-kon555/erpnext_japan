@@ -28,7 +28,12 @@ Operation = Literal["read", "write", "create", "submit", "cancel", "delete"]
 ALLOWED_TOOL_NAMES: frozenset[str] = frozenset({
     "ping",
     "get_company_info",
+    "get_monthly_tax_check",
+    "close_consumption_tax",
 })
+
+# 道具の総数の上限（v0.1、2026-12-23 うみ）。
+MAX_TOOLS = 20
 
 # 名前に含まれていたら登録を拒否する語（汎用の入口を防ぐための二重の守り）。
 FORBIDDEN_NAME_PARTS: tuple[str, ...] = ("sql", "query", "run_method", "call_method", "get_doc", "set_value", "crud", "exec")
@@ -51,6 +56,9 @@ class ToolSpec:
     fn: Callable[..., Any]
     permissions: tuple[Permission, ...] = ()
     writes: bool = False
+    # ERPNext の窓口（erpnext_japan.mcp_api.capabilities）で「使えるか」を確かめる道具の名前。
+    # DocType の権限では表せない条件（会計の管理者など）を確かめる。書き込みの道具には必須（D20）。
+    capability: str | None = None
     read_only_hint: bool = field(init=False)
 
     def __post_init__(self) -> None:
@@ -70,19 +78,25 @@ def validate_spec(spec: ToolSpec) -> None:
             raise ToolRegistrationError(f"書き込みツールには既定 False の execute 引数が要る: {spec.name}")
         if not any(p.operation != "read" for p in spec.permissions):
             raise ToolRegistrationError(f"書き込みツールは書き込み系の権限を宣言する: {spec.name}")
+        if spec.capability != spec.name:
+            raise ToolRegistrationError(f"書き込みツールは、窓口で自分の名前の可否を確かめる: {spec.name}")
 
 
-def is_permitted(client: ERPNextClient, spec: ToolSpec) -> bool:
-    """宣言した権限をすべて持っているか。v0.1 は読み取り権限だけを確かめられる。
+def is_permitted(client: ERPNextClient, spec: ToolSpec, capabilities: dict[str, bool] | None = None) -> bool:
+    """宣言した権限をすべて持っているか（D20）。
 
-    書き込み系の権限の確認方法は、最初の書き込みツールを作る単位で決める。それまでは、
-    書き込み系の権限を宣言したツールは安全側に倒して「権限なし」とする。
+    - 読み取りの権限は、ERPNext の権限判定（読めるか）で確かめる。
+    - 書き込み系の権限と、DocType で表せない条件は、窓口（capabilities）の真偽で確かめる。
+      窓口が使えない・答えが無い・真でないときは「使えない」とする（失敗したときに開かない）。
     """
     for perm in spec.permissions:
-        if perm.operation != "read":
+        if perm.operation == "read":
+            if not client.can_read(perm.doctype):
+                return False
+        elif spec.capability is None:
             return False
-        if not client.can_read(perm.doctype):
-            return False
+    if spec.capability is not None:
+        return bool(capabilities) and capabilities.get(spec.capability) is True
     return True
 
 
@@ -98,7 +112,10 @@ def with_dry_run_and_audit(spec: ToolSpec, audit: AuditLog, user: Callable[[], s
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         execute = kwargs.get("execute", False)
         if not execute:
-            plan = fn(*args, **{**kwargs, "execute": False})
+            try:
+                plan = fn(*args, **{**kwargs, "execute": False})
+            except Exception as exc:  # 理由を返す（MCP の既定では例外の文言が呼び出し側に届かない）
+                return {"dry_run": True, "error": str(exc)}
             return {"dry_run": True, "plan": plan}
         arguments = {k: v for k, v in kwargs.items() if k != "execute"}
         who = user()
@@ -109,8 +126,13 @@ def with_dry_run_and_audit(spec: ToolSpec, audit: AuditLog, user: Callable[[], s
         try:
             result = fn(*args, **kwargs)
         except Exception as exc:
+            if getattr(exc, "outcome_unknown", False):
+                # 時間切れなどで結果が分からない。「確定していない」とは言わない（D20）
+                audit.write("execute.unknown", spec.name, who, arguments, repr(exc))
+                return {"dry_run": False, "executed": None, "outcome": "unknown",
+                        "error": f"{exc}。計画を作り直して、確定済みかどうかを確かめる"}
             audit.write("execute.error", spec.name, who, arguments, repr(exc))
-            raise
+            return {"dry_run": False, "executed": False, "error": str(exc)}
         audit.write("execute.done", spec.name, who, arguments, result)
         return {"dry_run": False, "executed": True, "result": result}
 
@@ -119,9 +141,18 @@ def with_dry_run_and_audit(spec: ToolSpec, audit: AuditLog, user: Callable[[], s
 
 def select_tools(client: ERPNextClient, specs: list[ToolSpec]) -> tuple[list[ToolSpec], list[ToolSpec]]:
     """検証を通し、権限のあるツールと無いツールに分ける。"""
+    if len(specs) > MAX_TOOLS:
+        raise ToolRegistrationError(f"道具が多すぎる（{len(specs)} 個、上限 {MAX_TOOLS}）")
     for spec in specs:
         validate_spec(spec)
+    capabilities: dict[str, bool] | None = None
+    if any(spec.capability for spec in specs):
+        try:
+            answer = client.capabilities()
+            capabilities = answer if isinstance(answer, dict) else None
+        except Exception:  # 窓口が使えないときは、窓口で確かめる道具をすべて使えないとする
+            capabilities = None
     allowed, denied = [], []
     for spec in specs:
-        (allowed if is_permitted(client, spec) else denied).append(spec)
+        (allowed if is_permitted(client, spec, capabilities) else denied).append(spec)
     return allowed, denied

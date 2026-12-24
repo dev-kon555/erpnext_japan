@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-# Frappe アプリを空のサイトに入れて、実機の確認（tests/erpnext/check_setup.py、check_sales.py、check_purchase.py、check_print.py、check_preview.py、check_monthly.py、check_closing.py）を行う。
+# Frappe アプリを空のサイトに入れて、実機の確認（tests/erpnext/check_setup.py、check_sales.py、check_purchase.py、check_print.py、check_preview.py、check_monthly.py、check_closing.py、check_mcp.py）を行う。
 # 検証環境（erpnext-japan-dev）とは別の一時的な環境を作り、終わったら消す。ポートは公開しない。
 # 名前が固定なので、同時に 2 つは動かせない。
 # 使い方: deploy/dev/app-check.sh   （先に setup.sh でイメージ erpnext-japan-dev:16.60.0 を作っておく）
@@ -36,7 +36,7 @@ if grep -q '8080:8080' "${WORK}/compose.yaml"; then
 fi
 trap cleanup EXIT
 
-git ls-files -z --cached --others --exclude-standard erpnext_japan pyproject.toml README.md LICENSE tests/erpnext tests/reference \
+git ls-files -z --cached --others --exclude-standard erpnext_japan pyproject.toml README.md LICENSE tests/erpnext tests/reference mcp-server/src \
   | tar --null -T - -cf "${WORK}/app.tar"
 mkdir "${WORK}/app" && tar -xf "${WORK}/app.tar" -C "${WORK}/app"
 docker build -q -t "${IMAGE}" -f deploy/dev/app-check.Dockerfile "${WORK}/app"
@@ -47,6 +47,10 @@ if [ "$(docker wait "${cid}")" != "0" ]; then
   "${COMPOSE[@]}" logs create-site | tail -40
   exit 1
 fi
+# 新しいサイトには、最初に暗号化が要るまで暗号の鍵が無い。起動中の backend が別の鍵を持つと API キーを復号できない
+# （check_mcp.py）。鍵を先に作ってサイトの設定に書き、backend を起動し直して同じ鍵を読ませる。
+"${COMPOSE[@]}" exec -T backend bench --site frontend execute frappe.utils.password.get_encryption_key >/dev/null
+"${COMPOSE[@]}" restart backend
 "${COMPOSE[@]}" up -d websocket frontend
 "${COMPOSE[@]}" exec -T -w /home/frappe/frappe-bench/sites backend \
   ../env/bin/python ../apps/erpnext_japan/tests/erpnext/check_setup.py
@@ -62,3 +66,5 @@ fi
   ../env/bin/python ../apps/erpnext_japan/tests/erpnext/check_monthly.py
 "${COMPOSE[@]}" exec -T -w /home/frappe/frappe-bench/sites -e CLOSING_CHECK_CASES="${CLOSING_CHECK_CASES:-60}" backend \
   ../env/bin/python ../apps/erpnext_japan/tests/erpnext/check_closing.py
+"${COMPOSE[@]}" exec -T -w /home/frappe/frappe-bench/sites -e ADMIN_PASSWORD backend \
+  ../env/bin/python ../apps/erpnext_japan/tests/erpnext/check_mcp.py
