@@ -18,6 +18,7 @@ import json
 import os
 import pwd
 import stat
+import unicodedata
 import sys
 import urllib.error
 import urllib.request
@@ -79,11 +80,17 @@ def author_kind(item: dict) -> str | None:
 def is_owner_stop(body: str | None) -> bool:
     """停止の目印。止める方向なので、起こす方向（指示）より緩くする（設計 §8、2026-12-24 オーナー判断）。
 
-    最初の行から先頭の「#」と空白（全角の空白を含む）を除いたものが「停止」で始まれば止める。
-    例：「## 停止」「##停止」「停止」「# 停止します」。引用（「> 停止」）は止めない。
+    最初の行を NFKC で正規化し（全角の「＃」や互換の漢字をそろえる）、書式の文字（ゼロ幅の文字、BOM など）を除き、
+    先頭の「#」と空白を除いたものが「停止」で始まれば止める。
+    例：「## 停止」「##停止」「停止」「＃＃停止」「# 停止します」。引用（「> 停止」）は止めない。
     オーナーの投稿かどうかは decide() が先に確かめる。
     """
-    return first_line(body).lstrip("#" + " \t　").startswith(STOP_WORD)
+    line = unicodedata.normalize("NFKC", first_line(body))
+    line = "".join(ch for ch in line if unicodedata.category(ch) != "Cf")
+    i = 0
+    while i < len(line) and (line[i] == "#" or line[i].isspace()):
+        i += 1
+    return line[i:].startswith(STOP_WORD)
 
 
 def decide(item: dict, kind: str, is_pr: bool, processed: set[str]) -> tuple[str, str]:
@@ -218,7 +225,7 @@ def record(item: dict, kind: str, number: int, verdict: str, reason: str) -> Non
 
 
 def owner_stopped(since: str) -> bool:
-    """起動中の確認：since の後にオーナーの「## 停止」があるか。"""
+    """起動中の確認：since の後にオーナーの停止の投稿があるか（is_owner_stop）。"""
     s, comments, _, _ = get_json(f"/repos/{REPO}/issues/comments?sort=created&since={since}&per_page=100")
     return s == 200 and any(decide(c, "comment", False, set())[0] == "stop" for c in comments or [])
 
