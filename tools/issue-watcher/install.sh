@@ -49,7 +49,7 @@ STATUS=$(curl -fsSL --proto '=https' --max-time 60 \
   | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')
 case "$STATUS" in
   identical|behind) ;;
-  *) echo "コミット $SHA は main から辿れない（compare の結果：$STATUS）。置かない" >&2; exit 1 ;;
+  *) echo "コミット $SHA は main から辿れない（compare の結果：${STATUS}）。置かない" >&2; exit 1 ;;
 esac
 
 # root だけが読み書きできる一時フォルダに、そのコミットのファイルを取ってくる
@@ -81,7 +81,7 @@ for f in $FILES; do
     fi
   else
     CHANGED=1
-    echo "---- 新しく置く：$f（$(wc -l < "$TMP/$f" | tr -d ' ') 行。中身は GitHub のコミットの画面で確かめる）"
+    echo "---- 新しく置く：${f}（$(wc -l < "$TMP/$f" | tr -d ' ') 行。中身は GitHub のコミットの画面で確かめる）"
   fi
 done
 if [ "$CHANGED" = 0 ]; then
