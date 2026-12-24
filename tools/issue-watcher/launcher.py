@@ -254,7 +254,7 @@ def launch(item: dict, *, home: Path, log_dir: Path, settings: str, stop_file: P
                         last_check = time.monotonic()
                         try:
                             if owner_stopped(iso(started)):
-                                reason = "オーナーの「## 停止」"
+                                reason = "オーナーの停止の投稿"
                         except Exception:
                             pass  # 確かめに失敗しても、時間の上限で止まる
                     if reason:
@@ -329,6 +329,6 @@ def process_one(state: dict, *, home: Path, log_dir: Path, stop_file: Path,
         if result.get("denied", 0) >= DENY_STOP:
             stop_file.write_text(f"{iso(now())} hook が断った操作が多いため停止（{item['key']}）\n", encoding="utf-8")
             log({"verdict": "self_stop", "reason": "hook が断った操作が多い", "key": item["key"]})
-        if result.get("stopped_by") == "オーナーの「## 停止」":
-            stop_file.write_text(f"{iso(now())} オーナーの「## 停止」で停止\n", encoding="utf-8")
+        if result.get("stopped_by") == "オーナーの停止の投稿":
+            stop_file.write_text(f"{iso(now())} オーナーの停止の投稿で停止\n", encoding="utf-8")
         save_state(state)

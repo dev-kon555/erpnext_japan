@@ -83,6 +83,25 @@ def test_new_issue_needs_title_marker():
     assert d(issue("stranger", "指示: 何か"), kind="issue") == "skip"
 
 
+def test_owner_stop_is_lenient():
+    """2026-12-24 の試験でオーナーが書いた「停止」「##停止」でも止まる。"""
+    for body in ("## 停止", "##停止", "停止\n試験", "# 停止します", "　停止", "\n\n###  停止", "## 停止（試験）",
+                 "＃＃停止", "＃ 停止", "#\u00a0停止", "\u200b停止", "\ufeff停止", "停\u2f4c"):
+        assert d(comment("dev-kon555", body)) == "stop", body
+
+
+def test_owner_stop_not_triggered_by_other_text():
+    for body in ("> 停止", "見張りを停止して", "## 指示\n停止", "## 回答\n## 停止", "停", ""):
+        assert d(comment("dev-kon555", body)) != "stop", body
+
+
+def test_lenient_stop_only_from_owner():
+    for body in ("停止", "##停止", "## 停止"):
+        assert d(comment("erpdev-kon555", body, app="meta-muse-ai")) != "stop"
+        assert d(comment("stranger", body)) != "stop"
+        assert d(comment("erpdev-kon555", body)) != "stop"
+
+
 def test_stop_only_from_owner():
     assert d(comment("dev-kon555", "## 停止")) == "stop"
     assert d(comment("erpdev-kon555", "## 停止", app="meta-muse-ai")) == "skip"

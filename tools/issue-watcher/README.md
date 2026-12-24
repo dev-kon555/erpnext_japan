@@ -42,7 +42,7 @@ sudo sh ~/issue-watcher-install.sh enable           # 段階 1 を有効にす�
 | 第三者の投稿で起きない | 単体テスト（`test_watcher.py`）。掲示板は第三者の書き込みを制限している |
 | アプリの記録が無いと起きない | erpdev-kon555 が `gh` で「## 指示」のコメントを書き、記録が `skip`（指示する人の投稿ではない）になる |
 | 書き換えで起きない | 単体テスト。加えて、うみの「## 指示」の試験の投稿を書き換えてもらうと `skip`（書き換えられている）になる |
-| `## 停止` で止まる | オーナー（dev-kon555）の「## 停止」で `STOP` ができる。確かめた後、erpdev で `STOP` を消す |
+| 停止の投稿で止まる | オーナー（dev-kon555）の「停止」で始まる投稿（`## 停止`、`##停止`、`停止`）で `STOP` ができる。確かめた後、erpdev で `STOP` を消す |
 | 禁止の操作が断られる | 実物の Claude を試験用の設定で起動し、禁止の操作を試させる（PR の説明に結果）。hook の単体テスト（`test_hook.py`） |
 | 起こす判定が働く | うみの「## 指示」の試験の投稿で `would_wake` になる（段階 0 のまま記録で確かめる） |
 
@@ -58,7 +58,7 @@ sudo sh ~/issue-watcher-install.sh enable           # 段階 1 を有効にす�
 ## 止め方
 | 早さ | 方法 | 動いている Claude |
 |---|---|---|
-| 掲示板から | `dev-kon555` が、最初の行が `## 停止` のコメントを書く | 3 分以内に終わらせる |
+| 掲示板から | `dev-kon555` が、最初の行が「停止」で始まるコメントを書く（`## 停止`、`##停止`、`停止` のどれでもよい。先頭の `#` と空白は無視する。引用 `> 停止` では止まらない） | 3 分以内に終わらせる |
 | erpdev で | `touch ~/Library/Logs/erpnext-japan-wakeup/STOP` | 10 秒以内に終わらせる |
 | erpdev で、すぐ | `launchctl bootout gui/$(id -u)/local.erpnext-japan.issue-watcher` | 見張りが SIGTERM を受けて、Claude のプロセスグループを終わらせる |
 | 段階 0 に戻す | `sudo sh ~/issue-watcher-install.sh disable` | 終わらせない（上のどれかと組み合わせる） |

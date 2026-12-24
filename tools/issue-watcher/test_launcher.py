@@ -157,7 +157,7 @@ def test_process_one_refuses_without_root_owned_settings(tmp_path, monkeypatch):
 
 
 def test_owner_stop_during_run_is_not_retried(tmp_path, monkeypatch):
-    f = FakeLauncherEnv(tmp_path, monkeypatch, {"ok": False, "stopped_by": "オーナーの「## 停止」", "denied": 0})
+    f = FakeLauncherEnv(tmp_path, monkeypatch, {"ok": False, "stopped_by": "オーナーの停止の投稿", "denied": 0})
     state = {"queue": [item(1)]}
     L.process_one(state, **f.kw)
     assert state["queue"] == [] and f.stop.exists()
