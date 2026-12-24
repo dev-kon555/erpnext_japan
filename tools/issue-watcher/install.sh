@@ -65,7 +65,7 @@ done
 show() {
   /usr/bin/python3 -I -c 'import sys,re
 d = sys.stdin.buffer.read().decode("utf-8", "replace")
-d = re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]", lambda m: "\\x{%x}" % ord(m.group()), d)
+d = re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]", lambda m: "\\x{%x}" % ord(m.group()), d)
 sys.stdout.buffer.write(d.encode("utf-8"))'
 }
 echo "コミット $SHA のファイル："
@@ -77,7 +77,7 @@ for f in $FILES; do
     if ! cmp -s "$CUR" "$TMP/$f"; then
       CHANGED=1
       echo "---- 変わる：$f"
-      diff -u "$CUR" "$TMP/$f" | show || true
+      diff -u "$CUR" "$TMP/$f" | show || { echo "差分を表示できない。置かない" >&2; exit 1; }
     fi
   else
     CHANGED=1

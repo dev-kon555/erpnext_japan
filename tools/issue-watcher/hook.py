@@ -127,9 +127,9 @@ def check_bash(command: str, wake_issue: str) -> tuple[str, str | None]:
 
     if argv[1] == "api":
         args = argv[2:]
-        rest = check_flags(args, {"--jq": True, "-q": True})
+        rest = check_flags(args, {})  # フラグは付けさせない（設定の拒否 `gh api * -*` と同じ）
         if len(rest) != 1:
-            raise Deny("gh api は、Issue かコメントを 1 件読む形だけ")
+            raise Deny("gh api は、Issue かコメントを 1 件読む形だけ（フラグなし）")
         path = rest[0].lstrip("/")
         for prefix in API_PATHS:
             if path.startswith(prefix) and is_number(path[len(prefix):]):
@@ -272,6 +272,11 @@ def main() -> int:
         if lock:
             lock.close()
     if decision == "allow":
+        # 許可をはっきり返す。設定の許可一覧には gh を入れないので、hook が働かないとき
+        # （時間切れ、起動の失敗）は dontAsk が断る側に倒れる。
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                                 "permissionDecisionReason": f"見張りの規則（段階 1）：{reason}"}},
+                         ensure_ascii=False))
         return 0
     print(f"見張りの規則で断った（段階 1）：{reason}", file=sys.stderr)
     return 2

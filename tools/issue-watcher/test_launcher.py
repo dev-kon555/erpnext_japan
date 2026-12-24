@@ -62,22 +62,22 @@ def test_root_owned(tmp_path):
 BASE = Path(L.__file__).parent / "wakeup-settings.json"
 
 
-def test_build_settings_adds_only_origin_issue_comment():
+def test_build_settings_has_no_gh_allow():
+    """gh の許可は設定に入れない（hook が働かないときに断る側に倒すため）。"""
     s = json.loads(L.build_settings(BASE, 19))
-    comments = [x for x in s["permissions"]["allow"] if "issue comment" in x]
-    assert comments == ["Bash(gh issue comment 19 --body:*)"]
+    assert s["permissions"]["allow"] == ["Read(//Users/erpdev/erpnext_japan-auto/**)"]
     assert s["disableAllHooks"] is False
     assert s["hooks"] == json.loads(BASE.read_text())["hooks"]
 
 
 def test_settings_file():
     s = json.loads(BASE.read_text())
-    assert not any("issue comment" in x for x in s["permissions"]["allow"])  # 起動ごとに足す
-    assert all(x.startswith(("Read(//Users/erpdev/erpnext_japan-auto/", "Bash(gh ")) for x in s["permissions"]["allow"])
+    assert not any(x.startswith("Bash") for x in s["permissions"]["allow"])
     for d in ("Bash(gh api * -*)", "Bash(gh api *=*)", "Bash(gh issue comment * -R*)",
               "Bash(gh issue comment * --edit-last*)", "Read(~/.ssh/**)"):
         assert d in s["permissions"]["deny"]
-    for d in ("Bash(gh * -R*)", "Bash(gh * --repo*)", "Bash(gh api *'*)", "Bash(gh * '-*)"):
+    for d in ("Bash(gh * -R*)", "Bash(gh * --repo*)", "Bash(gh api *'*)", "Bash(gh * '-*)",
+              "Bash(gh issue view * -w*)", "Bash(gh pr view * -w*)"):
         assert d in s["permissions"]["deny"]
     # 広すぎる拒否（正しい報告の本文まで断るもの）は置かない。
     # タブを含むルールは空白と同じに扱われ、gh のすべてのフラグに当たってしまう（実物で確かめた）。

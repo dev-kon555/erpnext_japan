@@ -46,7 +46,6 @@ def dec(event, e):
     "gh pr diff 43 --name-only",
     "gh pr checks 43",
     "gh api repos/dev-kon555/erpnext_japan/issues/comments/8020665107",
-    "gh api repos/dev-kon555/erpnext_japan/issues/19 --jq '.user.login, .performed_via_github_app.slug'",
     "gh api /repos/dev-kon555/erpnext_japan/issues/comments/1",
 ])
 def test_read_commands_allowed(tmp_path, cmd):
@@ -61,6 +60,9 @@ def test_read_commands_allowed(tmp_path, cmd):
     "gh api repos/other/repo/issues/1",
     "gh api graphql -f query=x",
     "gh api user",
+    "gh api repos/dev-kon555/erpnext_japan/issues/19 --jq .user.login",
+    "gh issue view 1 -''R cli/cli",
+    "gh issue comment 19 --body 'x' --re''po=cli/cli",
     "gh pr merge 43",
     "gh pr merge 43 --auto --merge",
     "gh pr create --fill",
@@ -230,7 +232,10 @@ def test_process_exit_codes_and_log(tmp_path):
     ok = run_hook(bash("gh issue view 19"), e)
     ng = run_hook(bash("gh auth token"), e)
     assert ok.returncode == 0
-    assert ng.returncode == 2 and "断った" in ng.stderr
+    out = json.loads(ok.stdout)  # 許すときは許可をはっきり返す
+    assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert out["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
+    assert ng.returncode == 2 and "断った" in ng.stderr and ng.stdout == ""
     lines = [json.loads(x) for x in Path(e["WAKE_HOOK_LOG"]).read_text().splitlines()]
     assert [x["decision"] for x in lines] == ["allow", "deny"]
     assert stat.S_IMODE(os.stat(e["WAKE_HOOK_LOG"]).st_mode) == 0o600

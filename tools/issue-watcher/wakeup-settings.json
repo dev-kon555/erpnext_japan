@@ -3,12 +3,7 @@
   "permissions": {
     "defaultMode": "dontAsk",
     "allow": [
-      "Read(//Users/erpdev/erpnext_japan-auto/**)",
-      "Bash(gh issue view:*)",
-      "Bash(gh pr view:*)",
-      "Bash(gh pr diff:*)",
-      "Bash(gh pr checks:*)",
-      "Bash(gh api repos/dev-kon555/erpnext_japan/issues/*)"
+      "Read(//Users/erpdev/erpnext_japan-auto/**)"
     ],
     "deny": [
       "Edit",
@@ -42,7 +37,9 @@
       "Bash(gh api *\\\\*)",
       "Bash(gh * '-*)",
       "Bash(gh * \"-*)",
-      "Bash(gh * \\\\-*)"
+      "Bash(gh * \\\\-*)",
+      "Bash(gh issue view * -w*)",
+      "Bash(gh pr view * -w*)"
     ]
   },
   "hooks": {
