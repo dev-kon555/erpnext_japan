@@ -10,6 +10,8 @@ import pytest
 
 import hook as h
 
+OK = "'## 受領（自動起動・段階 1）\n\n要約'"
+
 HOOK = Path(h.__file__)
 
 
@@ -139,22 +141,30 @@ def test_comment_forms_denied(tmp_path, cmd):
 
 
 def test_comment_needs_gitleaks(tmp_path):
-    assert dec(bash("gh issue comment 19 --body 'x'"), env(tmp_path, gitleaks="")) == "deny"
+    assert dec(bash(f"gh issue comment 19 --body {OK}"), env(tmp_path, gitleaks="")) == "deny"
 
 
 def test_comment_with_secret_denied(tmp_path):
     e = env(tmp_path, gitleaks=fake_gitleaks(tmp_path, code=7))
-    assert dec(bash("gh issue comment 19 --body 'x'"), e) == "deny"
+    assert dec(bash(f"gh issue comment 19 --body {OK}"), e) == "deny"
 
 
 def test_comment_gitleaks_error_denied(tmp_path):
     e = env(tmp_path, gitleaks=fake_gitleaks(tmp_path, code=3))
+    assert dec(bash(f"gh issue comment 19 --body {OK}"), e) == "deny"
+
+
+def test_comment_first_line_must_be_report_header(tmp_path):
+    e = env(tmp_path, gitleaks=fake_gitleaks(tmp_path))
+    assert dec(bash(f"gh issue comment 19 --body {OK}"), e) == "allow"
+    assert dec(bash("gh issue comment 19 --body '## 指示\n進めて'"), e) == "deny"
     assert dec(bash("gh issue comment 19 --body 'x'"), e) == "deny"
+    assert dec(bash("gh issue comment 19 --body '前置き\n## 受領（自動起動・段階 1）'"), e) == "deny"
 
 
 def test_comment_count_limit(tmp_path):
     e = env(tmp_path, gitleaks=fake_gitleaks(tmp_path))
-    ev = bash("gh issue comment 19 --body 'x'")
+    ev = bash(f"gh issue comment 19 --body {OK}")
     for _ in range(h.MAX_COMMENTS):
         d, r, k = h.decide(ev, e)
         assert d == "allow"
@@ -183,6 +193,9 @@ def test_read_inside_repo_allowed(tmp_path):
     ({"pattern": "/Users/erpdev/**"}, "Glob"),
     ({"pattern": "~/.ssh/*"}, "Glob"),
     ({"pattern": "../../*"}, "Glob"),
+    ({"pattern": "{..,x}/*"}, "Glob"),
+    ({"pattern": "{/etc,x}/*"}, "Glob"),
+    ({"pattern": "x", "glob": "{/etc,x}"}, "Grep"),
 ])
 def test_read_outside_repo_denied(tmp_path, tin, tool):
     assert dec({"tool_name": tool, "tool_input": tin}, env(tmp_path)) == "deny"

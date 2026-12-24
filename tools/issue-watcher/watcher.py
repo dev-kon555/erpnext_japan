@@ -17,6 +17,7 @@ import importlib.util
 import json
 import os
 import pwd
+import stat
 import sys
 import urllib.error
 import urllib.request
@@ -128,11 +129,24 @@ def save_state(state: dict) -> None:
     tmp.replace(STATE_FILE)
 
 
-def stage1_enabled() -> bool:
-    """有効化の印が root の持ち物の場所にあるときだけ段階 1（erpdev が自分で有効にできない）。"""
-    if not ENABLE_FILE.exists():
+def root_owned(path: Path) -> bool:
+    """path と、その上のすべてのフォルダが root の持ち物で、ほかの人が書き換えられない。"""
+    try:
+        for p in [path, *path.parents]:
+            st = p.lstat()
+            if stat.S_ISLNK(st.st_mode) or st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                return False
+        return True
+    except OSError:
         return False
-    return load_launcher().root_owned(ENABLE_FILE) and load_launcher().root_owned(HERE / "launcher.py")
+
+
+def stage1_enabled() -> bool:
+    """有効化の印と launcher.py が root の持ち物の場所にあるときだけ段階 1（erpdev が自分で有効にできない）。
+
+    launcher.py を読み込む（実行する）前に確かめる。
+    """
+    return ENABLE_FILE.exists() and root_owned(ENABLE_FILE) and root_owned(HERE / "launcher.py")
 
 
 _launcher = None

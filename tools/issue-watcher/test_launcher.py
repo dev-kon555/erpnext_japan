@@ -1,6 +1,10 @@
 """起動の部品のテスト。Claude は起動しない。データはすべて架空。"""
 import datetime as dt
 import json
+import os
+import signal
+import subprocess
+import time
 from pathlib import Path
 
 import launcher as L
@@ -30,7 +34,7 @@ def test_prompt_has_ids_not_body():
 
 
 def test_argv_is_restricted():
-    a = L.build_argv("/opt/homebrew/bin/claude", Path("/x/settings.json"), "p")
+    a = L.build_argv("/opt/homebrew/bin/claude", "/x/settings.json", "p")
     for flag in ("--restricted", "--strict-mcp-config", "--no-session-persistence"):
         assert flag in a
     assert a[a.index("--tools") + 1] == "Read,Grep,Glob,Bash"
@@ -55,8 +59,23 @@ def test_root_owned(tmp_path):
     assert L.root_owned(tmp_path / "missing") is False
 
 
+BASE = Path(L.__file__).parent / "wakeup-settings.json"
+
+
+def test_build_settings_adds_only_origin_issue_comment():
+    s = json.loads(L.build_settings(BASE, 19))
+    comments = [x for x in s["permissions"]["allow"] if "issue comment" in x]
+    assert comments == ["Bash(gh issue comment 19 --body:*)"]
+    assert s["disableAllHooks"] is False
+    assert s["hooks"] == json.loads(BASE.read_text())["hooks"]
+
+
 def test_settings_file():
-    s = json.loads((Path(L.__file__).parent / "wakeup-settings.json").read_text())
+    s = json.loads(BASE.read_text())
+    assert not any("issue comment" in x for x in s["permissions"]["allow"])  # 起動ごとに足す
+    assert all(x.startswith(("Read(//Users/erpdev/erpnext_japan-auto/", "Bash(gh ")) for x in s["permissions"]["allow"])
+    for d in ("Bash(* -X*)", "Bash(* --method*)", "Bash(* --input*)", "Bash(* --repo*)", "Read(~/.ssh/**)"):
+        assert d in s["permissions"]["deny"]
     hook = s["hooks"]["PreToolUse"][0]
     assert hook["matcher"] == "*"
     assert str(L.INSTALL_DIR / "hook.py") in hook["hooks"][0]["command"]
@@ -70,6 +89,7 @@ class FakeLauncherEnv:
         self.stop = tmp_path / "STOP"
         monkeypatch.setattr(L, "root_owned", lambda p: True)
         monkeypatch.setattr(L, "launch", lambda item, **kw: dict(result))
+        monkeypatch.setattr(L, "build_settings", lambda base, issue: "{}")
         self.kw = dict(home=tmp_path, log_dir=tmp_path, stop_file=self.stop,
                        save_state=self.save, log=self.logs.append, owner_stopped=lambda s: False)
 
@@ -134,3 +154,44 @@ def test_owner_stop_during_run_is_not_retried(tmp_path, monkeypatch):
     state = {"queue": [item(1)]}
     L.process_one(state, **f.kw)
     assert state["queue"] == [] and f.stop.exists()
+
+
+def test_no_retry_after_report_was_posted(tmp_path, monkeypatch):
+    f = FakeLauncherEnv(tmp_path, monkeypatch, {"ok": False, "stopped_by": "時間の上限", "denied": 0, "comments": 1})
+    state = {"queue": [item(1)]}
+    L.process_one(state, **f.kw)
+    assert state["queue"] == []  # 報告を書いた後は再試行しない（二重の報告を防ぐ）
+
+
+def test_kill_group_kills_children(tmp_path):
+    """Claude の子プロセスも含めて終わらせる。"""
+    pidfile = tmp_path / "child.pid"
+    p = subprocess.Popen(["/bin/sh", "-c", f"sleep 300 & echo $! > {pidfile}; wait"], start_new_session=True)
+    for _ in range(50):
+        if pidfile.exists() and pidfile.read_text().strip():
+            break
+        time.sleep(0.1)
+    child = int(pidfile.read_text())
+    L.kill_group(p)
+    assert p.poll() is not None
+    time.sleep(0.2)
+    try:
+        os.kill(child, 0)
+        alive = True
+    except ProcessLookupError:
+        alive = False
+    assert not alive
+
+
+def test_sigterm_handler_raises():
+    old = signal.signal(signal.SIGTERM, L._on_sigterm)
+    try:
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.5)
+            raised = False
+        except L.Terminated:
+            raised = True
+        assert raised
+    finally:
+        signal.signal(signal.SIGTERM, old)

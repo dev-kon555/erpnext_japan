@@ -1,16 +1,14 @@
 {
+  "disableAllHooks": false,
   "permissions": {
     "defaultMode": "dontAsk",
     "allow": [
-      "Read",
-      "Grep",
-      "Glob",
+      "Read(//Users/erpdev/erpnext_japan-auto/**)",
       "Bash(gh issue view:*)",
       "Bash(gh pr view:*)",
       "Bash(gh pr diff:*)",
       "Bash(gh pr checks:*)",
-      "Bash(gh api repos/dev-kon555/erpnext_japan/issues/*)",
-      "Bash(gh issue comment:*)"
+      "Bash(gh api repos/dev-kon555/erpnext_japan/issues/*)"
     ],
     "deny": [
       "Edit",
@@ -20,7 +18,19 @@
       "WebSearch",
       "Read(~/.ssh/**)",
       "Read(~/.config/**)",
-      "Read(~/Library/**)"
+      "Read(~/Library/**)",
+      "Read(~/erpnext_japan/**)",
+      "Read(~/.*)",
+      "Bash(* -X*)",
+      "Bash(* --method*)",
+      "Bash(* -f *)",
+      "Bash(* -F *)",
+      "Bash(* --field*)",
+      "Bash(* --raw-field*)",
+      "Bash(* --input*)",
+      "Bash(* --repo*)",
+      "Bash(* -R *)",
+      "Bash(* --web*)"
     ]
   },
   "hooks": {

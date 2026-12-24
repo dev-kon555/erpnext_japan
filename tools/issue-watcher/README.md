@@ -11,26 +11,31 @@
 | 仕組み | 中身 |
 |---|---|
 | 起動の形（`launcher.py`） | `claude -p --restricted --tools Read,Grep,Glob,Bash --settings <root の設定> --strict-mcp-config --permission-mode dontAsk --permission-prompts none`。ユーザ・プロジェクトの設定ファイルは読まない。Write・Edit・WebFetch などの道具は無い |
-| 実行前の検査（`hook.py`、root の持ち物） | 読めるのは読み取り用の複製（`~/erpnext_japan-auto`）の中だけ。Bash は `gh issue view`・`gh pr view`・`gh pr diff`・`gh pr checks`、Issue とコメントを 1 件読む `gh api`、元の Issue への `gh issue comment N --body '…'`（1 回の起動で 2 件まで、gitleaks で確かめる）だけ。コマンドのつなぎ・置き換え（`;` `|` `&` `$(…)` など）は断る。確かめに失敗したら断る |
+| 実行前の検査（`hook.py`、root の持ち物） | 読めるのは読み取り用の複製（`~/erpnext_japan-auto`）の中だけ。Bash は `gh issue view`・`gh pr view`・`gh pr diff`・`gh pr checks`、Issue とコメントを 1 件読む `gh api`、元の Issue への `gh issue comment N --body '## 受領（自動起動・段階 1）…'`（1 行目を強制、1 回の起動で 2 件まで、gitleaks で確かめる）だけ。コマンドのつなぎ・置き換え（`;` `|` `&` `$(…)` など）は断る。確かめに失敗したら断る |
+| hook が働かないとき（時間切れなど）の備え | 設定の許可だけでも、Read は複製の中、コメントは元の Issue（起動ごとに番号を埋め込む）、`gh api` の書き込みのフラグ（`-X` `-f` `--input` など）と `--repo` は拒否 |
 | 渡すもの | Issue の番号と投稿の ID だけ。本文はプロンプトに入れない。Claude が読み直して規則で確かめる |
 | 上限 | 1 回 30 分、1 時間に 3 回（超えたら待つ）、1 日に 10 回（超えたら止まる）、同じ投稿で 2 回失敗したら諦める。hook が 1 回の起動で 10 回断ったら止まる |
 | 二重起動の防止 | launchd は同じ仕事を重ねて動かさない。加えてロックファイル（flock）と処理済みの ID |
-| 有効化 | 印 `ENABLE_STAGE1`、設定、hook、launcher が root の持ち物でなければ起こさない（erpdev が自分で有効にしたり、権限を広げたりできない） |
+| 有効化 | 印 `ENABLE_STAGE1`、設定、hook、launcher が root の持ち物でなければ起こさない。起こされた Claude や erpdev は、段階 1 を自分で有効にしたり、設定と hook を書き換えたりできない |
+| 守れない範囲 | erpdev の持ち物（`~/.local/bin/gitleaks`、シェルの設定）は、erpdev 自身なら書き換えられる。root の持ち物で守るのは「起こされた Claude」に対してで、「erpdev 自身」に対してではない |
 
 ## 設置（オーナーが、管理者のアカウントの「ターミナル」で行う）
-1 つのアカウントの中で、次の 2 つで終わる。erpdev のログインは要らない（見張りは erpdev のログイン中に動く）。
+erpdev が書き換えられる場所のファイルは使わない。**オーナーが GitHub で確かめたコミット**を指定し、そのコミットのファイルを GitHub から直接取って置く。1 つのアカウントの中で終わり、erpdev のログインは要らない。
 
 ```bash
-sudo sh /Users/erpdev/erpnext_japan/tools/issue-watcher/install.sh          # 置く・更新する（段階 1 は無効のまま）
-sudo sh /Users/erpdev/erpnext_japan/tools/issue-watcher/install.sh enable   # 段階 1 を有効にする（試験の報告の後）
+SHA=<PR をマージしたコミットの SHA（40 桁）>
+curl -fsSL "https://raw.githubusercontent.com/dev-kon555/erpnext_japan/$SHA/tools/issue-watcher/install.sh" -o ~/issue-watcher-install.sh
+sudo sh ~/issue-watcher-install.sh install "$SHA"   # 差分を見せて確認を取ってから置く（段階 1 は無効のまま）
+sudo sh ~/issue-watcher-install.sh enable           # 段階 1 を有効にする（試験の報告の後）
 ```
 
-- `install.sh` は、手元のファイルが GitHub の main と 1 バイトずつ同じであることを確かめてから置く。違えば何も置かない（erpdev で `git pull` してからやり直す）。
-- 見張りはすでに読み込まれているので、置き直すだけで次の確認から新しい版が動く。初めて置くときだけ、erpdev のログインのときに自動で読み込まれる。
-- 無効にする：`sudo sh …/install.sh disable`。取り外す：`sudo sh …/install.sh uninstall`。
+- SHA は、GitHub の PR の画面で「merged commit」を見て、自分で確かめたものを使う。erpdev-kon555 は main にマージできる（必須の検査は gitleaks だけ）ので、**main の最新を無条件に信じない**。
+- `install` は、置いてあるものとの差分（特に `hook.py` と `wakeup-settings.json`）を表示し、`y` と答えたときだけ置く。置いたコミットは `INSTALLED_COMMIT` に残る。
+- 見張りはすでに読み込まれているので、置き直すだけで次の確認から新しい版が動く。
+- 無効にする：`sudo sh ~/issue-watcher-install.sh disable`。取り外す：`sudo sh ~/issue-watcher-install.sh uninstall`。
 
 ## 有効にする前の試験（うみの条件、Issue #19）
-`install.sh`（`enable` なし）の後に行い、結果を Issue #19 に報告してから `enable` する。
+`install`（`enable` なし）の後に行い、結果を Issue #19 に報告してから `enable` する。
 
 | 項目 | 確かめ方 |
 |---|---|
@@ -55,8 +60,8 @@ sudo sh /Users/erpdev/erpnext_japan/tools/issue-watcher/install.sh enable   # �
 |---|---|---|
 | 掲示板から | `dev-kon555` が、最初の行が `## 停止` のコメントを書く | 3 分以内に終わらせる |
 | erpdev で | `touch ~/Library/Logs/erpnext-japan-wakeup/STOP` | 10 秒以内に終わらせる |
-| erpdev で、すぐ | `launchctl bootout gui/$(id -u)/local.erpnext-japan.issue-watcher` | 見張りと一緒に終わる |
-| 段階 0 に戻す | `sudo sh …/install.sh disable` | 終わらせない（上のどれかと組み合わせる） |
+| erpdev で、すぐ | `launchctl bootout gui/$(id -u)/local.erpnext-japan.issue-watcher` | 見張りが SIGTERM を受けて、Claude のプロセスグループを終わらせる |
+| 段階 0 に戻す | `sudo sh ~/issue-watcher-install.sh disable` | 終わらせない（上のどれかと組み合わせる） |
 
 - 再開：erpdev で `STOP` を消す。掲示板からは再開できない。`bootout` の後は `launchctl bootstrap gui/$(id -u) /Library/LaunchAgents/local.erpnext-japan.issue-watcher.plist`。
 - 根本から：Claude のログインを外す（`claude` の `/logout`）、erpdev-kon555 の鍵を無効にする。

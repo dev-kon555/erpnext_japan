@@ -97,12 +97,23 @@ def build_prompt(item: dict) -> str:
         marker="`updated_at` が `created_at` と同じ（書き換えが無い）。最初の行が「## 指示」。")
 
 
-def build_argv(claude: str, settings: Path, prompt: str) -> list[str]:
+def build_settings(base: Path, issue: int) -> str:
+    """root の持ち物の設定に、この起動でコメントしてよい Issue の許可を足した JSON を返す。
+
+    hook が働かなかったとき（時間切れなど）にも、設定の許可だけで元の Issue 以外に書けないようにする。
+    """
+    s = json.loads(base.read_text(encoding="utf-8"))
+    s["permissions"]["allow"].append(f"Bash(gh issue comment {int(issue)} --body:*)")
+    s["disableAllHooks"] = False
+    return json.dumps(s, ensure_ascii=False)
+
+
+def build_argv(claude: str, settings: str, prompt: str) -> list[str]:
     return [
         claude, "-p", prompt,
         "--restricted",
         "--tools", "Read,Grep,Glob,Bash",
-        "--settings", str(settings),
+        "--settings", settings,
         "--strict-mcp-config",
         "--permission-mode", "dontAsk",
         "--permission-prompts", "none",
@@ -165,19 +176,34 @@ def prepare_repo(repo_dir: Path) -> None:
 
 
 def kill_group(p: subprocess.Popen) -> None:
-    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
-        try:
-            os.killpg(p.pid, sig)
-        except ProcessLookupError:
-            return
-        try:
-            p.wait(timeout=wait)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+    """Claude とその子（同じプロセスグループ）を終わらせる。グループに残ったものも片付ける。"""
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
 
 
-def launch(item: dict, *, home: Path, log_dir: Path, settings: Path, stop_file: Path,
+class Terminated(Exception):
+    pass
+
+
+def _on_sigterm(signum, frame):
+    raise Terminated()
+
+
+def launch(item: dict, *, home: Path, log_dir: Path, settings: str, stop_file: Path,
            owner_stopped: Callable[[str], bool], log: Callable[[dict], None]) -> dict:
     """Claude を 1 回起こし、結果を返す。"""
     claude = shutil.which("claude", path=PATH)
@@ -203,31 +229,42 @@ def launch(item: dict, *, home: Path, log_dir: Path, settings: Path, stop_file: 
     started = now()
     log({"verdict": "launch", "key": item["key"], "issue": item["issue"], "attempt": item["attempts"] + 1,
          "out": out_path.name})
-    with open(out_path, "w", encoding="utf-8") as out:
-        os.chmod(out_path, 0o600)
-        p = subprocess.Popen(argv, cwd=repo_dir, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                             stderr=subprocess.STDOUT, start_new_session=True)
-        reason, last_check = None, time.monotonic()
-        while True:
+    # launchctl bootout などで見張りが SIGTERM を受けたら、Claude も終わらせる
+    old_handler = signal.signal(signal.SIGTERM, _on_sigterm)
+    reason = None
+    try:
+        with open(out_path, "w", encoding="utf-8") as out:
+            os.chmod(out_path, 0o600)
+            p = subprocess.Popen(argv, cwd=repo_dir, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
             try:
-                p.wait(timeout=10)
-                break
-            except subprocess.TimeoutExpired:
-                pass
-            if (now() - started).total_seconds() > TIME_LIMIT:
-                reason = "時間の上限"
-            elif stop_file.exists():
-                reason = "STOP ファイル"
-            elif time.monotonic() - last_check >= STOP_CHECK_INTERVAL:
                 last_check = time.monotonic()
-                try:
-                    if owner_stopped(iso(started)):
-                        reason = "オーナーの「## 停止」"
-                except Exception:
-                    pass  # 確かめに失敗しても、時間の上限で止まる
-            if reason:
-                kill_group(p)
-                break
+                while True:
+                    try:
+                        p.wait(timeout=10)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+                    if (now() - started).total_seconds() > TIME_LIMIT:
+                        reason = "時間の上限"
+                    elif stop_file.exists():
+                        reason = "STOP ファイル"
+                    elif time.monotonic() - last_check >= STOP_CHECK_INTERVAL:
+                        last_check = time.monotonic()
+                        try:
+                            if owner_stopped(iso(started)):
+                                reason = "オーナーの「## 停止」"
+                        except Exception:
+                            pass  # 確かめに失敗しても、時間の上限で止まる
+                    if reason:
+                        break
+            except Terminated:
+                reason = "STOP（見張りの終了）"
+                raise
+            finally:
+                kill_group(p)  # 止めたとき、普通に終わったときも、グループに残ったものを片付ける
+    finally:
+        signal.signal(signal.SIGTERM, old_handler)
     hook = summarize_hook_log(hook_log)
     result = {"ok": reason is None and p.returncode == 0, "exit": p.returncode, "stopped_by": reason,
               "seconds": int((now() - started).total_seconds()), **hook}
@@ -241,9 +278,9 @@ def process_one(state: dict, *, home: Path, log_dir: Path, stop_file: Path,
     queue = state.setdefault("queue", [])
     if not queue or stop_file.exists():
         return
-    settings = INSTALL_DIR / "wakeup-settings.json"
+    base = INSTALL_DIR / "wakeup-settings.json"
     hook = INSTALL_DIR / "hook.py"
-    if not (root_owned(settings) and root_owned(hook)):
+    if not (root_owned(base) and root_owned(hook)):
         log({"verdict": "launch_refused", "reason": "設定か hook が root の持ち物でない"})
         return
 
@@ -271,11 +308,14 @@ def process_one(state: dict, *, home: Path, log_dir: Path, stop_file: Path,
         state["launches"] = launches
         save_state(state)  # 起動の前に保存する（途中で落ちても同じ投稿で起こし続けない）
 
+        settings = build_settings(base, item["issue"])
         result = launch(item, home=home, log_dir=log_dir, settings=settings, stop_file=stop_file,
                         owner_stopped=owner_stopped, log=log)
         log({"verdict": "launch_end", "key": item["key"], **result})
 
-        if not result["ok"] and not (result.get("stopped_by") or "").startswith(("STOP", "オーナー")):
+        # 止めたもの、報告をすでに書いたものは再試行しない（報告が二重にならないように）
+        if (not result["ok"] and not (result.get("stopped_by") or "").startswith(("STOP", "オーナー"))
+                and result.get("comments", 0) == 0):
             item["attempts"] += 1
             if item["attempts"] < MAX_ATTEMPTS:
                 queue.append(item)

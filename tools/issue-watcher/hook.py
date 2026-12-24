@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -26,6 +27,7 @@ from pathlib import Path
 
 REPO = "dev-kon555/erpnext_japan"
 MAX_COMMENTS = 2  # 1 回の起動で元の Issue に書けるコメントの数
+REPORT_HEADER = "## 受領（自動起動・段階 1）"  # 報告の最初の行（人が指示と取り違えないように）
 READ_TOOLS = {"Read", "Grep", "Glob"}
 
 # 引用の外で使えない文字（つなぎ、置き換え、書き出し、展開、ワイルドカード、改行）
@@ -117,6 +119,8 @@ def check_bash(command: str, wake_issue: str) -> tuple[str, str | None]:
             raise Deny(f"コメントできるのは元の Issue #{wake_issue} だけ")
         if not args[2].strip():
             raise Deny("本文が空")
+        if args[2].lstrip().split("\n", 1)[0].strip() != REPORT_HEADER:
+            raise Deny(f"報告の最初の行は「{REPORT_HEADER}」にする")
         return "comment", args[2]
 
     if argv[1] == "api":
@@ -158,7 +162,8 @@ def check_read_path(tool: str, tool_input: dict, repo_dir: Path) -> None:
     for v in pats:
         if v is None:
             continue
-        if not isinstance(v, str) or v.startswith(("/", "~")) or ".." in v.replace("\\", "/").split("/"):
+        if (not isinstance(v, str) or v.startswith(("/", "~")) or ".." in v.replace("\\", "/").split("/")
+                or "{" in v or "}" in v):
             raise Deny(f"リポジトリの外を指すパターンは使えない：{v}")
 
 
@@ -239,7 +244,13 @@ def write_log(env: dict, event: dict, decision: str, reason: str, kind: str) -> 
 
 def main() -> int:
     env = dict(os.environ)
+    lock = None
     try:
+        # コメントの数え上げと記録の間に、同時の呼び出しが割り込まないようにする
+        log_path = env.get("WAKE_HOOK_LOG")
+        if log_path:
+            lock = open(log_path + ".lock", "a")
+            fcntl.flock(lock, fcntl.LOCK_EX)
         event = json.loads(sys.stdin.read() or "{}")
         decision, reason, kind = decide(event, env)
     except Exception as e:  # 確かめに失敗したら断る
@@ -248,6 +259,9 @@ def main() -> int:
         write_log(env, event, decision, reason, kind)
     except Exception:
         decision, reason = "deny", "記録に書けないため断る"
+    finally:
+        if lock:
+            lock.close()
     if decision == "allow":
         return 0
     print(f"見張りの規則で断った（段階 1）：{reason}", file=sys.stderr)
