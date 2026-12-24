@@ -12,7 +12,7 @@
 |---|---|
 | 起動の形（`launcher.py`） | `claude -p --restricted --tools Read,Grep,Glob,Bash --settings <root の設定> --strict-mcp-config --permission-mode dontAsk --permission-prompts none`。ユーザ・プロジェクトの設定ファイルは読まない。Write・Edit・WebFetch などの道具は無い |
 | 実行前の検査（`hook.py`、root の持ち物） | 読めるのは読み取り用の複製（`~/erpnext_japan-auto`）の中だけ。Bash は `gh issue view`・`gh pr view`・`gh pr diff`・`gh pr checks`、Issue とコメントを 1 件読む `gh api`、元の Issue への `gh issue comment N --body '## 受領（自動起動・段階 1）…'`（1 行目を強制、1 回の起動で 2 件まで、gitleaks で確かめる）だけ。コマンドのつなぎ・置き換え（`;` `|` `&` `$(…)` など）は断る。確かめに失敗したら断る |
-| hook が働かないとき（時間切れなど）の備え | 設定の許可だけでも、Read は複製の中、コメントは元の Issue（起動ごとに番号を埋め込む）、`gh api` の書き込みのフラグ（`-X` `-f` `--input` など）と `--repo` は拒否 |
+| hook が働かないとき（時間切れなど）の備え | 設定の許可と拒否でも絞る：Read は複製の中、コメントは元の Issue（起動ごとに番号を埋め込む）、`gh api` はパスの後ろのフラグと `=` を拒否、コメントの後ろの `-R` `--edit-last` `-F` などを拒否。これは予備で、主な確かめは hook。拒否は文字列の形で当てるので、本文にフラグの形の文字列があると正しい報告も断られる（プロンプトで避けさせる） |
 | 渡すもの | Issue の番号と投稿の ID だけ。本文はプロンプトに入れない。Claude が読み直して規則で確かめる |
 | 上限 | 1 回 30 分、1 時間に 3 回（超えたら待つ）、1 日に 10 回（超えたら止まる）、同じ投稿で 2 回失敗したら諦める。hook が 1 回の起動で 10 回断ったら止まる |
 | 二重起動の防止 | launchd は同じ仕事を重ねて動かさない。加えてロックファイル（flock）と処理済みの ID |

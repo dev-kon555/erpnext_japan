@@ -74,8 +74,11 @@ def test_settings_file():
     s = json.loads(BASE.read_text())
     assert not any("issue comment" in x for x in s["permissions"]["allow"])  # 起動ごとに足す
     assert all(x.startswith(("Read(//Users/erpdev/erpnext_japan-auto/", "Bash(gh ")) for x in s["permissions"]["allow"])
-    for d in ("Bash(* -X*)", "Bash(* --method*)", "Bash(* --input*)", "Bash(* --repo*)", "Read(~/.ssh/**)"):
+    for d in ("Bash(gh api * -*)", "Bash(gh api *=*)", "Bash(gh issue comment * -R*)",
+              "Bash(gh issue comment * --edit-last*)", "Read(~/.ssh/**)"):
         assert d in s["permissions"]["deny"]
+    # 広すぎる拒否（正しい報告の本文まで断るもの）は置かない
+    assert not any(x.startswith("Bash(* ") for x in s["permissions"]["deny"])
     hook = s["hooks"]["PreToolUse"][0]
     assert hook["matcher"] == "*"
     assert str(L.INSTALL_DIR / "hook.py") in hook["hooks"][0]["command"]
@@ -195,3 +198,45 @@ def test_sigterm_handler_raises():
         assert raised
     finally:
         signal.signal(signal.SIGTERM, old)
+
+
+def test_terminated_is_not_an_exception():
+    assert not issubclass(L.Terminated, Exception)
+
+
+def test_launch_sigterm_during_stop_check_kills_claude(tmp_path, monkeypatch):
+    """停止の確認の通信中に SIGTERM が来ても、握りつぶさずに Claude のグループを終わらせる。"""
+    import threading
+    pidfile = tmp_path / "claude.pid"
+    fake = tmp_path / "claude"
+    fake.write_text(f"#!/bin/sh\necho $$ > {pidfile}\nexec sleep 300\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(L.shutil, "which", lambda name, path=None: str(fake) if name == "claude" else None)
+    monkeypatch.setattr(L, "find_gitleaks", lambda home: "/usr/bin/true")
+    monkeypatch.setattr(L, "prepare_repo", lambda d: d.mkdir(parents=True, exist_ok=True))
+    monkeypatch.setattr(L, "STOP_CHECK_INTERVAL", 0)
+
+    def slow_owner_stopped(since):
+        threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
+        time.sleep(3)  # 通信の最中を模す
+        return False
+
+    old = signal.getsignal(signal.SIGTERM)
+    raised = False
+    try:
+        L.launch({"key": "comment:1", "kind": "comment", "issue": 19, "id": 1, "attempts": 0},
+                 home=tmp_path, log_dir=tmp_path, settings="{}", stop_file=tmp_path / "STOP",
+                 owner_stopped=slow_owner_stopped, log=lambda r: None)
+    except L.Terminated:
+        raised = True
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert raised
+    pid = int(pidfile.read_text())
+    time.sleep(0.2)
+    try:
+        os.kill(pid, 0)
+        alive = True
+    except ProcessLookupError:
+        alive = False
+    assert not alive

@@ -43,6 +43,15 @@ case "$SHA" in
 esac
 [ "${#SHA}" = 40 ] || { echo "コミットの SHA は 40 桁で指定してください" >&2; exit 1; }
 
+# そのコミットが main から辿れることを確かめる（フォークだけにあるコミットを置かない）
+STATUS=$(curl -fsSL --proto '=https' --max-time 60 \
+  "https://api.github.com/repos/dev-kon555/erpnext_japan/compare/main...$SHA" \
+  | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')
+case "$STATUS" in
+  identical|behind) ;;
+  *) echo "コミット $SHA は main から辿れない（compare の結果：$STATUS）。置かない" >&2; exit 1 ;;
+esac
+
 # root だけが読み書きできる一時フォルダに、そのコミットのファイルを取ってくる
 TMP=$(mktemp -d /private/var/root/erpnext-japan-install.XXXXXX)
 trap 'rm -rf "$TMP"' EXIT
@@ -51,40 +60,50 @@ for f in $FILES; do
   curl -fsSL --proto '=https' --max-time 60 "$RAW/$f" -o "$TMP/$f"
 done
 
-# 今置いてあるものとの差分を見せ、オーナーの確認を取る
+# 今置いてあるものとの差分を見せ、オーナーの確認を取る（制御文字は cat -v で見える形にする）
 echo "コミット $SHA のファイル："
 ( cd "$TMP" && shasum -a 256 $FILES )
 CHANGED=0
-for f in watcher.py launcher.py hook.py wakeup-settings.json; do
-  if [ -f "$D/$f" ]; then
-    if ! cmp -s "$D/$f" "$TMP/$f"; then
+for f in $FILES; do
+  if [ "$f" = "$PLIST" ]; then CUR="/Library/LaunchAgents/$PLIST"; else CUR="$D/$f"; fi
+  if [ -f "$CUR" ]; then
+    if ! cmp -s "$CUR" "$TMP/$f"; then
       CHANGED=1
       echo "---- 変わる：$f"
-      diff -u "$D/$f" "$TMP/$f" || true
+      diff -u "$CUR" "$TMP/$f" | cat -v || true
     fi
   else
     CHANGED=1
     echo "---- 新しく置く：$f（$(wc -l < "$TMP/$f" | tr -d ' ') 行）"
   fi
 done
-if ! cmp -s "/Library/LaunchAgents/$PLIST" "$TMP/$PLIST" 2>/dev/null; then
-  CHANGED=1
-  echo "---- 変わる：$PLIST"
-fi
 if [ "$CHANGED" = 0 ]; then
-  echo "置いてあるものと同じ。何もしない。"
+  echo "$SHA" > "$D/INSTALLED_COMMIT" && chmod 644 "$D/INSTALLED_COMMIT"
+  echo "置いてあるものと同じ。INSTALLED_COMMIT だけ $SHA にした。"
   exit 0
 fi
-printf "特に hook.py と wakeup-settings.json の差分を確かめてください。置きますか？ [y/N] "
+printf "特に hook.py、wakeup-settings.json、%s の差分を確かめてください。置きますか？ [y/N] " "$PLIST"
 read -r ANSWER
 [ "$ANSWER" = y ] || { echo "やめた。"; exit 1; }
 
-install -d -o root -g wheel -m 755 "/Library/Application Support/erpnext-japan" "$D"
+# 新しいフォルダを作ってから一度に入れ替える（新旧のファイルが混ざって動く瞬間を作らない）
+P="/Library/Application Support/erpnext-japan"
+install -d -o root -g wheel -m 755 "$P"
+NEW="$P/issue-watcher.new"
+rm -rf "$NEW"
+install -d -o root -g wheel -m 755 "$NEW"
 for f in watcher.py launcher.py hook.py wakeup-settings.json; do
-  install -o root -g wheel -m 644 "$TMP/$f" "$D/$f"
+  install -o root -g wheel -m 644 "$TMP/$f" "$NEW/$f"
 done
+[ -f "$D/ENABLE_STAGE1" ] && install -o root -g wheel -m 644 "$D/ENABLE_STAGE1" "$NEW/ENABLE_STAGE1"
+echo "$SHA" > "$NEW/INSTALLED_COMMIT" && chmod 644 "$NEW/INSTALLED_COMMIT"
+if [ -d "$D" ]; then
+  rm -rf "$P/issue-watcher.old"
+  mv "$D" "$P/issue-watcher.old"
+fi
+mv "$NEW" "$D"
+rm -rf "$P/issue-watcher.old"
 install -o root -g wheel -m 644 "$TMP/$PLIST" "/Library/LaunchAgents/$PLIST"
-echo "$SHA" > "$D/INSTALLED_COMMIT" && chmod 644 "$D/INSTALLED_COMMIT"
 
 echo "置いた：$SHA"
 if [ -f "$D/ENABLE_STAGE1" ]; then
