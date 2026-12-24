@@ -32,7 +32,8 @@ UMI_LOGIN = "erpdev-kon555"
 UMI_APP = "meta-muse-ai"
 INSTRUCTION_TITLE = "指示:"
 INSTRUCTION_LINE = "## 指示"
-STOP_LINE = "## 停止"
+STOP_LINE = "## 停止"  # 案内に書く形。受け付けるのはもっと緩い（is_owner_stop）
+STOP_WORD = "停止"
 # 起動のたびに少し前から読み直す（GitHub の反映の遅れに備える）。重複は ID で除く。
 OVERLAP = dt.timedelta(minutes=10)
 SEEN_LIMIT = 5000
@@ -75,6 +76,16 @@ def author_kind(item: dict) -> str | None:
     return None
 
 
+def is_owner_stop(body: str | None) -> bool:
+    """停止の目印。止める方向なので、起こす方向（指示）より緩くする（設計 §8、2026-12-24 オーナー判断）。
+
+    最初の行から先頭の「#」と空白（全角の空白を含む）を除いたものが「停止」で始まれば止める。
+    例：「## 停止」「##停止」「停止」「# 停止します」。引用（「> 停止」）は止めない。
+    オーナーの投稿かどうかは decide() が先に確かめる。
+    """
+    return first_line(body).lstrip("#" + " \t　").startswith(STOP_WORD)
+
+
 def decide(item: dict, kind: str, is_pr: bool, processed: set[str]) -> tuple[str, str]:
     """(判定, 理由) を返す。判定は would_wake / stop / skip。
 
@@ -91,7 +102,7 @@ def decide(item: dict, kind: str, is_pr: bool, processed: set[str]) -> tuple[str
     if who is None:
         return "skip", "指示する人の投稿ではない"
     body = item.get("body") or ""
-    if who == "owner" and has_marker(body, STOP_LINE):
+    if who == "owner" and is_owner_stop(body):
         return "stop", "オーナーの停止"
     if kind == "issue":
         if not (item.get("title") or "").startswith(INSTRUCTION_TITLE):
@@ -260,7 +271,7 @@ def run() -> int:
         log({"verdict": "poll", "since": since, "issues_status": s1, "comments_status": s2,
              "candidates": len(candidates), "ratelimit_remaining": h2.get("X-RateLimit-Remaining")})
         if stop:
-            STOP_FILE.write_text(f"{iso(now())} オーナーの「{STOP_LINE}」で停止\n", encoding="utf-8")
+            STOP_FILE.write_text(f"{iso(now())} オーナーの停止の投稿で停止\n", encoding="utf-8")
         state["since"] = iso(started - OVERLAP)
         state["processed"] = order[-SEEN_LIMIT:]
         if STAGE == 0:

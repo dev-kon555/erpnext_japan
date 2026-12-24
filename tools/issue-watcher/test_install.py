@@ -36,11 +36,12 @@ GOOD_SHA = "0123456789abcdef0123456789abcdef01234567"
 FAKE_CURL = """#!/bin/sh
 out=""; url=""
 while [ $# -gt 0 ]; do
-  case "$1" in -o) out="$2"; shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac
+  case "$1" in -o) out="$2"; shift 2 ;; --proto|--max-time) shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac
 done
 case "$url" in
   *api.github.com*compare*) body='{"status": "'"$FAKE_COMPARE"'"}' ;;
-  *) body=$(cat "$FAKE_SRC/$(basename "$url")") ;;
+  *) [ -f "$FAKE_SRC/$(basename "$url")" ] || exit 22  # 本物の curl -f と同じく失敗する
+     body=$(cat "$FAKE_SRC/$(basename "$url")") ;;
 esac
 if [ -n "$out" ]; then printf '%s\\n' "$body" > "$out"; else printf '%s\\n' "$body"; fi
 """
@@ -74,8 +75,8 @@ def harness(tmp_path):
     copy = tmp_path / "install.sh"
     copy.write_text(script, encoding="utf-8")
 
-    def run(*args, answer="y\n", compare="behind", lang="ja_JP.UTF-8"):
-        env = {"PATH": f"{bin_}:/usr/bin:/bin", "LANG": lang, "LC_ALL": lang, "FAKE_SRC": str(HERE),
+    def run(*args, answer="y\n", compare="behind", lang="ja_JP.UTF-8", src=HERE):
+        env = {"PATH": f"{bin_}:/usr/bin:/bin", "LANG": lang, "LC_ALL": lang, "FAKE_SRC": str(src),
                "FAKE_COMPARE": compare}
         return subprocess.run(["/bin/sh", str(copy), *args], input=answer, capture_output=True, text=True, env=env)
 
@@ -121,3 +122,13 @@ def test_install_refused_when_not_on_main(harness):
 def test_install_aborts_without_yes(harness):
     r = harness("install", GOOD_SHA, answer="n\n")
     assert r.returncode == 1 and not harness.dest.exists()
+
+
+def test_missing_file_stops_install(harness, tmp_path, monkeypatch):
+    """取ってくるファイルが無ければ（curl -f の失敗）、何も置かない。"""
+    import shutil
+    src = tmp_path / "src"
+    shutil.copytree(HERE, src, ignore=shutil.ignore_patterns("__pycache__"))
+    (src / "hook.py").unlink()
+    r = harness("install", GOOD_SHA, src=src)
+    assert r.returncode != 0 and not harness.dest.exists()

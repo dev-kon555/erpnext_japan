@@ -89,7 +89,8 @@ for f in $FILES; do
   fi
 done
 if [ "$CHANGED" = 0 ]; then
-  echo "$SHA" > "$D/INSTALLED_COMMIT" && chmod 644 "$D/INSTALLED_COMMIT"
+  echo "$SHA" > "$D/INSTALLED_COMMIT"
+  chmod 644 "$D/INSTALLED_COMMIT"
   echo "置いてあるものと同じ。INSTALLED_COMMIT だけ $SHA にした。"
   exit 0
 fi
@@ -107,7 +108,8 @@ for f in watcher.py launcher.py hook.py wakeup-settings.json; do
   install -o root -g wheel -m 644 "$TMP/$f" "$NEW/$f"
 done
 [ -f "$D/ENABLE_STAGE1" ] && install -o root -g wheel -m 644 "$D/ENABLE_STAGE1" "$NEW/ENABLE_STAGE1"
-echo "$SHA" > "$NEW/INSTALLED_COMMIT" && chmod 644 "$NEW/INSTALLED_COMMIT"
+echo "$SHA" > "$NEW/INSTALLED_COMMIT"
+chmod 644 "$NEW/INSTALLED_COMMIT"
 if [ -d "$D" ]; then
   rm -rf "$P/issue-watcher.old"
   mv "$D" "$P/issue-watcher.old"
