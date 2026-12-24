@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""掲示板の見張り（段階 0：記録だけ）。docs/design/issue-wakeup.md を参照。
+"""掲示板の見張り。docs/design/issue-wakeup.md を参照。
 
 - AI を使わない。鍵を使わない（公開リポジトリを鍵なしで読む）。
-- 段階 0 では何も起動しない。「起こすはずだった投稿」を記録するだけ。
-  そのため、このファイルは subprocess などプログラムを起動する部品を読み込まない。
+- 段階 0：「起こすはずだった投稿」を記録するだけ。
+- 段階 1：root の持ち物の有効化の印（ENABLE_STAGE1）があるときだけ、起こす投稿を待ち行列に入れ、
+  launcher.py で Claude Code を 1 回だけ起こす。
+- このファイル自身は subprocess などプログラムを起動する部品を読み込まない（起動は launcher.py だけ）。
 - 1 回の実行で 1 回だけ確認して終わる。間隔は launchd が決める（StartInterval）。
 - 標準ライブラリだけを使う。
 """
@@ -11,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 import pwd
@@ -19,7 +22,6 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-STAGE = 0
 REPO = "dev-kon555/erpnext_japan"
 API = "https://api.github.com"
 USER_AGENT = "erpnext-japan-issue-watcher"
@@ -39,6 +41,8 @@ LOG_DIR = Path(os.environ.get("WATCHER_LOG_DIR", HOME / "Library/Logs/erpnext-ja
 STATE_FILE = LOG_DIR / "state.json"
 LOG_FILE = LOG_DIR / "decisions.jsonl"
 STOP_FILE = LOG_DIR / "STOP"
+HERE = Path(__file__).resolve().parent
+ENABLE_FILE = HERE / "ENABLE_STAGE1"
 
 
 # ---- 判定（純粋な関数。テストの対象） -------------------------------------------
@@ -124,6 +128,30 @@ def save_state(state: dict) -> None:
     tmp.replace(STATE_FILE)
 
 
+def stage1_enabled() -> bool:
+    """有効化の印が root の持ち物の場所にあるときだけ段階 1（erpdev が自分で有効にできない）。"""
+    if not ENABLE_FILE.exists():
+        return False
+    return load_launcher().root_owned(ENABLE_FILE) and load_launcher().root_owned(HERE / "launcher.py")
+
+
+_launcher = None
+
+
+def load_launcher():
+    """launcher.py を同じフォルダから読み込む（python3 -I では自分のフォルダが sys.path に入らない）。"""
+    global _launcher
+    if _launcher is None:
+        spec = importlib.util.spec_from_file_location("issue_watcher_launcher", HERE / "launcher.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _launcher = mod
+    return _launcher
+
+
+STAGE = 0  # run() の最初に決める
+
+
 def log(record: dict) -> None:
     record = {"at": iso(now()), "stage": STAGE, **record}
     with open(LOG_FILE, "a", encoding="utf-8") as f:
@@ -164,12 +192,23 @@ def record(item: dict, kind: str, number: int, verdict: str, reason: str) -> Non
     })
 
 
+def owner_stopped(since: str) -> bool:
+    """起動中の確認：since の後にオーナーの「## 停止」があるか。"""
+    s, comments, _, _ = get_json(f"/repos/{REPO}/issues/comments?sort=created&since={since}&per_page=100")
+    return s == 200 and any(decide(c, "comment", False, set())[0] == "stop" for c in comments or [])
+
+
 def run() -> int:
+    global STAGE
     if pwd.getpwuid(os.getuid()).pw_name != EXPECTED_USER and not os.environ.get("WATCHER_LOG_DIR"):
         return 0  # /Library/LaunchAgents に置くと全ユーザで動くため、erpdev 以外では何もしない
     LOG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     if STOP_FILE.exists():
         return 0  # 停止中。再開は erpdev で STOP を消す（掲示板からは再開できない）
+    try:
+        STAGE = 1 if stage1_enabled() else 0
+    except Exception:
+        STAGE = 0  # 確かめられないときは起こさない
 
     state = load_state()
     started = now()
@@ -197,6 +236,9 @@ def run() -> int:
                 continue
             verdict, reason = decide(it, kind, is_pr, processed)
             record(it, kind, n, verdict, reason)
+            if verdict == "would_wake" and STAGE == 1:
+                state.setdefault("queue", []).append(
+                    {"key": f"{kind}:{it.get('id')}", "kind": kind, "issue": n, "id": it.get("id"), "attempts": 0})
             processed.add(f"{kind}:{it.get('id')}")
             order.append(f"{kind}:{it.get('id')}")
             stop = stop or verdict == "stop"
@@ -207,11 +249,21 @@ def run() -> int:
             STOP_FILE.write_text(f"{iso(now())} オーナーの「{STOP_LINE}」で停止\n", encoding="utf-8")
         state["since"] = iso(started - OVERLAP)
         state["processed"] = order[-SEEN_LIMIT:]
+        if STAGE == 0:
+            state.pop("queue", None)  # 段階 0 に戻したら、待っていた起動は捨てる
         save_state(state)
-        return 0
     except Exception as e:  # 失敗は記録して終わる。次の起動でやり直す
         log({"verdict": "error", "error": f"{type(e).__name__}: {e}"})
         return 1
+
+    if STAGE == 1 and not stop and state.get("queue"):
+        try:
+            load_launcher().process_one(state, home=HOME, log_dir=LOG_DIR, stop_file=STOP_FILE,
+                                        save_state=save_state, log=log, owner_stopped=owner_stopped)
+        except Exception as e:
+            log({"verdict": "error", "error": f"起動：{type(e).__name__}: {e}"})
+            return 1
+    return 0
 
 
 if __name__ == "__main__":

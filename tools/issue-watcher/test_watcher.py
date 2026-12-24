@@ -93,8 +93,8 @@ def test_crlf_body():
     assert d(comment("dev-kon555", "\r\n## 指示\r\n進めて")) == "would_wake"
 
 
-def test_stage0_cannot_launch_programs():
-    """段階 0 の見張りは、プログラムを起動する部品を読み込まない。"""
+def test_watcher_itself_cannot_launch_programs():
+    """見張り本体は、プログラムを起動する部品を読み込まない（起動は launcher.py だけ）。"""
     tree = ast.parse(Path(w.__file__).read_text(encoding="utf-8"))
     banned = {"subprocess", "pty", "multiprocessing", "shlex", "socket"}
     names = set()
@@ -106,7 +106,14 @@ def test_stage0_cannot_launch_programs():
         elif isinstance(node, ast.Attribute) and node.attr in {"system", "popen", "execv", "execvp", "spawnv", "fork"}:
             raise AssertionError(f"os.{node.attr} を使っている")
     assert not names & banned
-    assert w.STAGE == 0
+
+
+def test_stage1_needs_root_owned_enable_file(tmp_path, monkeypatch):
+    """有効化の印が無い、または erpdev の持ち物なら段階 1 にならない。"""
+    monkeypatch.setattr(w, "ENABLE_FILE", tmp_path / "ENABLE_STAGE1")
+    assert w.stage1_enabled() is False
+    (tmp_path / "ENABLE_STAGE1").write_text("")
+    assert w.stage1_enabled() is False  # tmp_path は root の持ち物ではない
 
 
 def test_marker_word_boundary():
