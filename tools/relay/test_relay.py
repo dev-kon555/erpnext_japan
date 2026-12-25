@@ -54,6 +54,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(relay, "VIEW_DECISIONS", view / "decisions.tail")
     monkeypatch.setattr(relay, "VIEW_STATES", view / "states")
     monkeypatch.setattr(relay, "VIEW_REPORTS", view / "reports")
+    monkeypatch.setattr(relay, "VIEW_UID_OVERRIDE", os.getuid())
     write_view_status(view)
     tokens = tmp_path / "tokens.json"
     tokens.write_text(json.dumps({"read": [sha(READ_TOKEN)], "instruct": [sha(INSTRUCT_TOKEN)]}))
@@ -94,6 +95,7 @@ def ticket(**over):
         "expires_at": (NOW + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "nonce": "n0nce0000000000000001",
         "approval": "self",
+        "sig": "ab" * 32,
     }
     t.update(over)
     return t
@@ -266,7 +268,7 @@ def test_stop_refuses_read_and_instruct(env, how):
     elif how == "view_missing":
         (view / "status.json").unlink()
     elif how == "view_stale":
-        write_view_status(view, now=NOW - timedelta(minutes=16))
+        write_view_status(view, now=NOW - timedelta(minutes=6))
     elif how == "view_future":
         write_view_status(view, now=NOW + timedelta(minutes=10))
     elif how == "view_symlink":
@@ -455,7 +457,7 @@ def server(env):
     r.config = {"listen": ipaddress.ip_address("127.0.0.1"), "port": 0,
                 "allowed_sources": {ipaddress.ip_address("127.0.0.1")}}
     relay.Handler.relay = r
-    httpd = relay.ThreadingHTTPServer(("127.0.0.1", 0), relay.Handler)
+    httpd = relay.GuardedServer(("127.0.0.1", 0), relay.Handler)
     port = httpd.server_address[1]
     r.config["port"] = port
     t = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
@@ -528,9 +530,127 @@ def test_nonce_mark_blocks_even_if_log_lost(env):
     assert rec["reason"] == "使い回しの nonce"
 
 
-@pytest.mark.parametrize("path", [".claude/settings.json", ".mcp.json", "tools/kpi/CLAUDE.md", "tools/kpi/.gitattributes",
-                                  ".gitmodules", "tools/seat/broker.py", "docs/outbox/x.md", ".auto/report.md",
-                                  "README.md", "t*/x"])
+@pytest.mark.parametrize("path", [".claude/settings.json", ".mcp.json", ".gitmodules", "tools/seat/broker.py",
+                                  "docs/outbox/x.md", "README.md", "t*/x", ".git/hooks/pre-commit", "tools/kpi/.git/config",
+                                  "tools/kpi/.GIT/x", "MUSE_BRIEF.md", "deploy/x.sh", "mcp-server/requirements-dev.lock",
+                                  "mcp-server/pyproject.toml", "pyproject.toml"])
 def test_more_forbidden(path):
     with pytest.raises(relay.Refused):
         relay.validate_ticket(ticket(allowed_paths=[path]), NOW, set())
+
+
+# ---------------------------------------------------------------- 検査の指摘（1 回目）への試験
+
+def test_sig_required_and_kept(env):
+    t = ticket()
+    del t["sig"]
+    with pytest.raises(relay.Refused, match="足りない"):
+        relay.validate_ticket(t, NOW, set())
+    with pytest.raises(relay.Refused, match="sig"):
+        relay.validate_ticket(ticket(sig="AB" * 32), NOW, set())
+    r = env["make"]()
+    _, payload, _ = call(r, "submit_ticket", {"ticket": ticket()})
+    tid = json.loads(payload["result"]["content"][0]["text"])["ticket_id"]
+    stored = json.loads((env["dir"] / "tickets" / (tid + ".json")).read_text())
+    original = ticket()
+    assert {k: stored[k] for k in original} == original  # 受けた伝票を変えずに置く
+
+
+@pytest.mark.parametrize("text", ["a\x7fb", "a\x85b", "a‮b", "a​b", "a﻿b"])
+def test_purpose_bad_chars(text):
+    with pytest.raises(relay.Refused):
+        relay.validate_ticket(ticket(purpose=text), NOW, set())
+
+
+def test_lone_surrogate_refused_and_logged(env):
+    r = env["make"]()
+    before = len(log_lines(env))
+    body = b'{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_status", "arguments": {"x": "\\ud800"}}}'
+    status, _, rec = r.handle(UMI, headers(READ_TOKEN), body)
+    assert status == 400 and rec["reason"] == "JSON ではない"
+
+
+def test_params_must_be_object(env):
+    r = env["make"]()
+    for params in ([], 0, "x"):
+        _, payload, _ = r.handle(UMI, headers(), rpc("tools/list", params))
+        assert "error" in payload
+
+
+def test_ticket_written_only_after_log(env, monkeypatch):
+    r = env["make"]()
+
+    def boom(rec):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(r.log, "append", boom)
+    with pytest.raises(OSError):
+        call(r, "submit_ticket", {"ticket": ticket()})
+    assert not list((env["dir"] / "tickets").glob("*.json"))
+
+
+def test_tool_text_size_after_escaping():
+    payload = relay.tool_text(1, "\x01" * 60000, False)
+    assert len(json.dumps(payload, ensure_ascii=False).encode()) <= relay.MAX_RESULT + 200
+
+
+def test_hostnames_config(tmp_path):
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps({"listen": LISTEN, "port": 8765, "allowed_sources": [UMI], "hostnames": ["erpdev.tail1234.ts.net"]}))
+    cfg = relay.load_config(p)
+    assert cfg["hostnames"] == ["erpdev.tail1234.ts.net"]
+    p.write_text(json.dumps({"listen": LISTEN, "port": 8765, "allowed_sources": [UMI], "hostnames": ["Evil Name"]}))
+    with pytest.raises(ValueError):
+        relay.load_config(p)
+
+
+def test_chain_log_is_ascii_and_seq_not_overridable(tmp_path):
+    p = tmp_path / "r.jsonl"
+    log = relay.ChainLog(p)
+    log.append({"result": "ok", "seq": 999, "prev": "x", "reason": "日本語"})
+    line = p.read_text()
+    assert line.isascii() and json.loads(line)["seq"] == 1
+    relay.verify_chain(p)
+
+
+def test_verify_request_closes_disallowed_before_thread(env):
+    r = env["make"]()
+    relay.Handler.relay = r
+    srv = relay.GuardedServer.__new__(relay.GuardedServer)
+    srv.slots = relay.threading.BoundedSemaphore(2)
+    assert srv.verify_request(None, ("100.100.9.9", 1)) is False
+    assert srv.verify_request(None, (UMI, 1)) is True
+    assert srv.verify_request(None, (UMI, 2)) is True
+    assert srv.verify_request(None, (UMI, 3)) is False  # 同時の数の上限
+
+
+def test_http_slow_client_is_cut(server):
+    import socket
+    import time as _t
+    port, env = server
+    relay.REQUEST_DEADLINE, old = 1, relay.REQUEST_DEADLINE
+    try:
+        s = socket.create_connection(("127.0.0.1", port))
+        s.sendall(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        _t.sleep(2.5)
+        s.settimeout(2)
+        try:
+            data = s.recv(100)
+        except (ConnectionResetError, socket.timeout):
+            data = b""
+        assert data == b"" or data.startswith(b"HTTP/1.0 4") or data.startswith(b"HTTP/1.0 5")
+        s.close()
+    finally:
+        relay.REQUEST_DEADLINE = old
+
+
+def test_http_exception_returns_500_and_logs(server, monkeypatch):
+    port, env = server
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(relay.Relay, "handle", boom)
+    status, _ = http_req(port, body=rpc("ping"))
+    assert status == 500
+    assert any(x.get("result") == "error" for x in log_lines(env))

@@ -26,6 +26,7 @@ VIEW = BASE / "view"
 ROOT_STOP = BASE / "STOP"
 STATUS_MD = Path(os.environ.get("VIEW_STATUS_MD", HOME / "erpnext_japan-auto/docs/status.md"))
 STAGE1_FILE = Path("/Library/Application Support/erpnext-japan/issue-watcher/ENABLE_STAGE1")
+RELAY_LOG = BASE / "spool" / "relay.jsonl"
 TAIL_LINES = 200
 MAX_FILE = 64 * 1024
 TICKET_ID_RE = re.compile(r"T[0-9]{14}-[0-9a-f]{6}")
@@ -61,17 +62,58 @@ def read_own(path: Path, limit: int) -> bytes | None:
 
 
 def tail(path: Path, n: int) -> bytes:
+    """erpdev の持ち物の普通のファイルの最後の n 行（リンクはたどらない）。"""
     try:
-        with path.open("rb") as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            f.seek(max(0, size - 512 * 1024))
-            lines = f.read().splitlines()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return b""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return b""
+        size = st.st_size
+        os.lseek(fd, max(0, size - 512 * 1024), os.SEEK_SET)
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            lines = f.read(512 * 1024).splitlines()
+    finally:
+        os.close(fd)
     if size > 512 * 1024:
         lines = lines[1:]
     return b"\n".join(lines[-n:]) + (b"\n" if lines else b"")
+
+
+def relay_chain_head(path: Path | None = None) -> dict | None:
+    """中継の記録の鎖の先頭（行の数と最後の行の SHA-256）を、erpdev の側で数える（外の錨）。"""
+    import hashlib
+    path = RELAY_LOG if path is None else path
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return None
+        n, last = 0, None
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            for raw in f:
+                if raw.endswith(b"\n"):
+                    n += 1
+                    last = raw[:-1]
+        return {"seq": n, "head_sha256": hashlib.sha256(last).hexdigest() if last is not None else "0" * 64}
+    finally:
+        os.close(fd)
+
+
+def root_owned(path: Path) -> bool:
+    try:
+        for q in [path, *path.parents]:
+            st = q.lstat()
+            if stat.S_ISLNK(st.st_mode) or st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                return False
+        return True
+    except OSError:
+        return False
 
 
 def last_poll(tail_bytes: bytes) -> str | None:
@@ -85,6 +127,10 @@ def last_poll(tail_bytes: bytes) -> str | None:
     return None
 
 
+def stopped() -> bool:
+    return (LOG_DIR / "STOP").exists() or ROOT_STOP.exists()
+
+
 def build_status(now: datetime, decisions_tail: bytes) -> dict:
     state = {}
     raw = read_own(LOG_DIR / "state.json", 1024 * 1024)
@@ -96,8 +142,9 @@ def build_status(now: datetime, decisions_tail: bytes) -> dict:
     md = read_own(STATUS_MD, 48 * 1024)
     return {
         "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "stop": (LOG_DIR / "STOP").exists() or ROOT_STOP.exists(),
-        "stage1_enabled": STAGE1_FILE.exists(),
+        "stop": stopped(),
+        "stage1_enabled": STAGE1_FILE.exists() and root_owned(STAGE1_FILE),
+        "relay_log": relay_chain_head(),
         "queue": len(state.get("queue") or []),
         "last_poll": last_poll(decisions_tail),
         "status_md": None if md is None else md.decode("utf-8", "replace"),
@@ -121,8 +168,24 @@ def mirror(src: Path, dst: Path, names) -> None:
                 p.unlink()
 
 
+def write_stop_status(now: datetime) -> None:
+    st = {"generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "stop": True}
+    write_view(VIEW / "status.json", json.dumps(st).encode("utf-8"))
+
+
 def export(now: datetime | None = None) -> None:
     now = now or datetime.now(timezone.utc)
+    if stopped():
+        write_stop_status(now)  # 止めるときは、ほかの書き出しより先に伝える
+    try:
+        _export_rest(now)
+    except Exception:
+        # 途中で失敗しても、止まった側に倒した状態を必ず書く（古い stop:false を残さない）
+        write_stop_status(now)
+        raise
+
+
+def _export_rest(now: datetime) -> None:
     dec = tail(LOG_DIR / "decisions.jsonl", TAIL_LINES)
     write_view(VIEW / "decisions.tail", dec)
     # 伝票の状態と報告（PR 2 の見張りが書く。無ければ空）

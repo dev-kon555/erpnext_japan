@@ -34,6 +34,15 @@
   </dict>
   <key>ThrottleInterval</key>
   <integer>60</integer>
+  <key>StandardErrorPath</key>
+  <string>/private/var/log/erpnext-japan-relay.log</string>
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfProcesses</key>
+    <integer>64</integer>
+    <key>NumberOfFiles</key>
+    <integer>256</integer>
+  </dict>
   <key>ProcessType</key>
   <string>Background</string>
 </dict>

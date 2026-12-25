@@ -27,19 +27,22 @@
 | 待ち受け | 起動時に、待ち受け先が Tailscale の範囲で、utun のアドレスであることを確かめる。満たさなければ起動しない |
 | HTTP | `POST /mcp` だけ。64 KB まで。時間切れ 10 秒。`Host` が違う・`Origin` がある・問い合わせの文字列があれば断る。JSON の重複キー・NaN・深い入れ子を断る。batch を断る |
 | 写しの読み方 | `O_NOFOLLOW` で開き、`fstat` で普通のファイル・持ち主が erpdev・リンクの数が 1・大きさの上限を確かめる。途中のフォルダも確かめる |
-| 止まる | 写しの `stop` が `false` でない、写しが 15 分より古い・読めない、root の `STOP` がある、`ENABLE_RELAY` が無い。どれかに当たると、読み取りも指示も 503 |
-| 伝票 | 形、期限（24 時間まで）、nonce の使い回し（`O_EXCL` の印と記録の両方）、変えてよい場所（禁止の場所と重なるもの、最初の区切りの前の `*` を断る） |
+| 止まる | 写しの `stop` が `false` でない、写しが 5 分より古い・読めない、root の `STOP` がある、`ENABLE_RELAY` が無い。どれかに当たると、読み取りも指示も 503 |
+| 伝票 | 形、期限（24 時間まで）、nonce の使い回し（`O_EXCL` の印と記録の両方）、変えてよい場所（禁止の場所と重なるもの、`.git`、最初の区切りの前の `*` を断る）、印 `sig` の形（確かめるのは見張り）。受けた伝票は変えずに受け箱へ置く。記録を書いてから受け箱へ置く |
+| 接続 | 許す接続元でなければ、スレッドを作る前に閉じる。同時に 8 本まで。1 本 15 秒で切る。例外のときも 500 を返して記録する |
 | 回数 | 1 つの接続元から 1 分に 30 回。伝票は 1 時間に 10 件 |
 | 記録 | 要求ごとに 1 行。ハッシュの鎖。合言葉そのものと伝票の本文は書かない。`get_status` が鎖の先頭のハッシュと行の数を返す（うみが前回の値と比べる） |
 
 ## 設置（オーナーが、管理者のアカウントの「ターミナル」で行う。承認の後）
 前提：この Mac が Tailscale につながっていること。ACL で、うみの VM からこの Mac の中継のポートへの 1 本だけを許すこと。Funnel・Serve・Tailscale SSH は使わないこと。
 
+まず GitHub の PR の画面で「merged commit」を見て、その SHA が main にあることを自分で確かめる（`install` も compare で確かめるが、`accounts` より先に `install` を行う）。
+
 ```bash
 SHA=<PR をマージしたコミットの SHA（40 桁）>
 curl -fsSL "https://raw.githubusercontent.com/dev-kon555/erpnext_japan/$SHA/tools/relay/install.sh" -o ~/relay-install.sh
-sudo sh ~/relay-install.sh accounts                      # 利用者 erprelay、グループ、フォルダ
-sudo sh ~/relay-install.sh install "$SHA"                 # 差分を見せて確認を取ってから置く
+sudo sh ~/relay-install.sh install "$SHA"                 # main から辿れるかを確かめ、差分・中身を見せて確認を取ってから置く
+sudo sh ~/relay-install.sh accounts                      # 利用者 erprelay、グループ、フォルダ（何度実行してもよい）
 sudo sh ~/relay-install.sh configure <この Mac の Tailscale のアドレス> 8765 <うみの VM の Tailscale のアドレス>
 sudo sh ~/relay-install.sh token read                     # 表示は 1 回だけ。うみの VM の秘密の置き場所へ
 sudo sh ~/relay-install.sh token instruct

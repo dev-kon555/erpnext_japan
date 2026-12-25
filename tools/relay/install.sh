@@ -74,19 +74,35 @@ case "${1:-}" in
     done
     dseditgroup -o edit -a erpdev -t user erpspool
     dseditgroup -o edit -a erprelay -t user erpview
-    if dseditgroup -o checkmember -m erprelay staff >/dev/null 2>&1; then
-      echo "erprelay が staff に入っている。置かない" >&2; exit 1
-    fi
-    install -d -o root -g wheel -m 755 "$BASE"
-    install -d -o erprelay -g erpspool -m 750 "$BASE/spool"
-    install -d -o erprelay -g erpspool -m 750 "$BASE/spool/tickets"
-    install -d -o erprelay -g erpspool -m 750 "$BASE/spool/nonces"
-    install -d -o erpdev -g erpview -m 750 "$BASE/view"
-    if [ ! -f "$BASE/spool/relay.jsonl" ]; then
+    for g in staff admin; do
+      if dseditgroup -o checkmember -m erprelay "$g" >/dev/null 2>&1; then
+        echo "erprelay が ${g} に入っている。置かない" >&2; exit 1
+      fi
+    done
+    [ "$(dscl . -read /Users/erprelay UserShell | awk '{print $2}')" = /usr/bin/false ] \
+      || { echo "erprelay のシェルが /usr/bin/false ではない。置かない" >&2; exit 1; }
+    # erprelay と erpdev が書ける場所の中のパスを、root がたどらない。
+    # 最初に作るときだけ作り、すでにあるときは「リンクではない本物のフォルダ・ファイルで、持ち主が正しい」ことだけを確かめる。
+    check_real() {  # check_real <パス> <種類 Directory|Regular File> <持ち主>
+      [ ! -L "$1" ] || { echo "リンクになっている: ${1}。置かない" >&2; exit 1; }
+      [ "$(stat -f '%HT %Su' "$1")" = "$2 $3" ] || { echo "種類か持ち主が違う: ${1}。置かない" >&2; exit 1; }
+    }
+    if [ -e "$BASE" ] || [ -L "$BASE" ]; then check_real "$BASE" Directory root; else install -d -o root -g wheel -m 755 "$BASE"; fi
+    chmod 755 "$BASE"
+    if [ -e "$BASE/spool" ] || [ -L "$BASE/spool" ]; then
+      check_real "$BASE/spool" Directory erprelay
+    else
+      install -d -o erprelay -g erpspool -m 750 "$BASE/spool"
+      # 記録のファイルは root が作り、追記だけにする（外せるのは root だけ）。中の tickets・nonces は中継が作る
       install -o erprelay -g erpspool -m 640 /dev/null "$BASE/spool/relay.jsonl"
+      chflags -h sappnd "$BASE/spool/relay.jsonl"
     fi
-    # 追記だけにする（外せるのは root だけ）
-    chflags sappnd "$BASE/spool/relay.jsonl"
+    check_real "$BASE/spool/relay.jsonl" "Regular File" erprelay
+    if [ -e "$BASE/view" ] || [ -L "$BASE/view" ]; then
+      check_real "$BASE/view" Directory erpdev
+    else
+      install -d -o erpdev -g erpview -m 750 "$BASE/view"
+    fi
     echo "利用者 erprelay と、グループ erpspool・erpview、受け箱と写しのフォルダを用意した。"
     echo "erpdev が受け箱を読めるのは、erpdev がログインし直した後（グループの変更が反映される）。"
     exit 0 ;;
@@ -115,7 +131,7 @@ os.replace(tmp, out)
 print("設定した：待ち受け %s:%d、接続元 %s" % (cfg["listen"], p, ", ".join(cfg["allowed_sources"])))
 PY
     chown root:wheel "$D/config.json"
-    echo "中継が動いていれば、sudo launchctl kickstart -k system/local.erpnext-japan.relay を行うと反映される。"
+    echo "中継が動いていれば、disable の後に enable を行うと反映される。"
     exit 0 ;;
   token|token-revoke)
     need_installed
@@ -161,6 +177,7 @@ PY
     chown root:wheel "$D/ENABLE_RELAY"
     chmod 644 "$D/ENABLE_RELAY"
     launchctl bootout system/local.erpnext-japan.relay 2>/dev/null || true
+    sleep 2  # bootout の直後の bootstrap は失敗することがある
     launchctl bootstrap system "/Library/LaunchDaemons/$PLIST"
     echo "中継を有効にした（erprelay で動く）。写しの書き出しは、erpdev で次を行うと動き出す（ログインし直しでもよい）："
     echo "  launchctl bootstrap gui/\$(id -u) /Library/LaunchAgents/$VPLIST"
@@ -173,7 +190,8 @@ PY
   uninstall)
     launchctl bootout system/local.erpnext-japan.relay 2>/dev/null || true
     rm -rf "$D" "/Library/LaunchDaemons/$PLIST" "/Library/LaunchAgents/$VPLIST"
-    echo "プログラムを取り外した。受け箱と記録（$BASE）、利用者 erprelay、グループは残した（消すのはオーナーの判断）。"
+    echo "プログラムを取り外した。受け箱と記録（${BASE}）、利用者 erprelay、グループは残した（消すのはオーナーの判断）。"
+    echo "写しの書き出しは、erpdev で launchctl bootout gui/\$(id -u)/local.erpnext-japan.relay-view を行うとすぐ止まる。"
     exit 0 ;;
   install) ;;
   *) echo "使い方：install.sh accounts | install <SHA> | configure | token | token-revoke | enable | disable | uninstall" >&2; exit 1 ;;
@@ -207,7 +225,7 @@ done
 show() {
   /usr/bin/python3 -I -c 'import sys,re
 d = sys.stdin.buffer.read().decode("utf-8", "replace")
-d = re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏  ‪-‮⁦-⁩]", lambda m: "\\x{%x}" % ord(m.group()), d)
+d = re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]", lambda m: "\\x{%x}" % ord(m.group()), d)
 sys.stdout.buffer.write(d.encode("utf-8"))'
 }
 echo "コミット $SHA のファイル："
@@ -227,7 +245,8 @@ for f in $FILES; do
     fi
   else
     CHANGED=1
-    echo "---- 新しく置く：${f}（$(wc -l < "$TMP/$f" | tr -d ' ') 行。中身は GitHub のコミットの画面で確かめる）"
+    echo "---- 新しく置く：${f}（中身）"
+    show < "$TMP/$f" || { echo "中身を表示できない。置かない" >&2; exit 1; }
   fi
 done
 if [ "$CHANGED" = 0 ]; then
@@ -266,8 +285,10 @@ install -o root -g wheel -m 644 "$TMP/$VPLIST" "/Library/LaunchAgents/$VPLIST"
 
 echo "置いた：$SHA"
 if [ -f "$D/ENABLE_RELAY" ]; then
-  launchctl kickstart -k system/local.erpnext-japan.relay 2>/dev/null || true
-  echo "中継：有効（新しい版で動かし直した）"
+  launchctl bootout system/local.erpnext-japan.relay 2>/dev/null || true
+  sleep 2
+  launchctl bootstrap system "/Library/LaunchDaemons/$PLIST"
+  echo "中継：有効（新しい版で動かし直した）。写しの書き出しは erpdev のログインし直しで新しい版になる。"
 else
   echo "中継：無効（accounts、configure、token、enable の順に行う）"
 fi

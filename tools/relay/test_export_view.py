@@ -41,7 +41,7 @@ def test_export_basic(env):
     ev.export(NOW)
     st = status(env)
     assert st == {"generated_at": "2027-01-10T03:00:00Z", "stop": False, "stage1_enabled": False, "queue": 2,
-                  "last_poll": "t299", "status_md": "# 進捗"}
+                  "last_poll": "t299", "status_md": "# 進捗", "relay_log": None}
     assert len((env["view"] / "decisions.tail").read_text().splitlines()) == 200
     assert oct((env["view"] / "status.json").stat().st_mode & 0o777) == "0o640"
 
@@ -82,3 +82,42 @@ def test_export_removes_stale(env):
     (seat / "states" / (TID + ".json")).unlink()
     ev.export(NOW)
     assert not (env["view"] / "states" / (TID + ".json")).exists()
+
+
+def test_stop_written_even_if_export_fails(env, monkeypatch):
+    ev.export(NOW)
+    (env["logs"] / "STOP").write_text("x")
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(ev, "mirror", boom)
+    with pytest.raises(RuntimeError):
+        ev.export(NOW)
+    assert status(env)["stop"] is True
+
+
+def test_failure_without_stop_fails_closed(env, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(ev, "mirror", boom)
+    with pytest.raises(RuntimeError):
+        ev.export(NOW)
+    assert status(env)["stop"] is True
+
+
+def test_tail_does_not_follow_symlink(env):
+    (env["logs"] / "decisions.jsonl").unlink()
+    os.symlink("/etc/hosts", env["logs"] / "decisions.jsonl")
+    ev.export(NOW)
+    assert (env["view"] / "decisions.tail").read_text() == ""
+
+
+def test_relay_chain_head(env, tmp_path, monkeypatch):
+    log = tmp_path / "relay.jsonl"
+    log.write_text('{"a": 1}\n{"b": 2}\n')
+    monkeypatch.setattr(ev, "RELAY_LOG", log)
+    ev.export(NOW)
+    import hashlib
+    assert status(env)["relay_log"] == {"seq": 2, "head_sha256": hashlib.sha256(b'{"b": 2}').hexdigest()}
