@@ -33,8 +33,7 @@ HERE = Path(__file__).resolve().parent
 INSTALL = Path(os.environ.get("SEAT_INSTALL", "/Library/Application Support/erpnext-japan/seat"))
 ENABLE = INSTALL / "ENABLE_SEAT"
 KEY_FILE = INSTALL / "ticket-key"          # root:erpseat 640
-TOKEN_FILE = INSTALL / "keys" / "claude-token.json"  # root:erpseat 640（root:erpseat 750 のフォルダの中）
-KEYPROXY = INSTALL / "keyproxy.py"
+KEYPROXY = INSTALL / "keyproxy.py"  # erpkey として動く。API キーは erpkey だけが読む
 CHECKS = INSTALL / "checks.json"
 GITLEAKS_CONFIG = INSTALL / "gitleaks.toml"
 EMPTY_DIR = INSTALL / "empty"
@@ -313,28 +312,31 @@ def run_claude(tid: str, ticket: dict, clock=time.monotonic) -> str:
     try:
         return _run_claude(tid, ticket, auth, clock)
     finally:
-        proxy.terminate()
-        try:
-            proxy.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proxy.kill()
+        stop_keyproxy(proxy)
 
 
 def start_keyproxy():
-    """鍵の中継を起こし、(プロセス, 仲介に渡す {base_url, token}) を返す。本物のキーは標準入力で渡す。"""
+    """鍵の中継を erpkey として起こし、(プロセス, 仲介に渡す {base_url, token}) を返す。合言葉は標準入力で渡す。"""
     import secrets
-    key = json.loads(TOKEN_FILE.read_text(encoding="utf-8")).get("value", "")
     token = secrets.token_urlsafe(32)
-    p = subprocess.Popen(["/usr/bin/python3", "-I", str(KEYPROXY)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL)
-    p.stdin.write((json.dumps({"key": key, "token": token}) + "\n").encode())
+    p = subprocess.Popen(["/usr/bin/sudo", "-n", "-u", "erpkey", PY, "-I", str(KEYPROXY)], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    p.stdin.write((json.dumps({"token": token}) + "\n").encode())
     p.stdin.close()
-    del key
     port = p.stdout.readline().decode().strip()
     if not port.isdigit() or port == "0":
         p.kill()
         raise Refused("鍵の中継を起こせない")
     return p, {"base_url": "http://127.0.0.1:%s" % port, "token": token}
+
+
+def stop_keyproxy(proxy) -> None:
+    """鍵の中継を終わらせる（erpkey のプロセスなので sudo で起こした親を終わらせると子も終わる）。"""
+    try:
+        proxy.terminate()
+        proxy.wait(timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        proxy.kill()
 
 
 def _run_claude(tid: str, ticket: dict, auth: dict, clock) -> str:

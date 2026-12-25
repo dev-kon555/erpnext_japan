@@ -91,6 +91,7 @@ def rebuild_home(home: Path, uid: int, gid: int, template: Path = TEMPLATE) -> N
     st = home.lstat()
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
         raise Refused("erpbot の home が本物のフォルダではない")
+    subprocess.run(["/usr/bin/chflags", "-h", "nouchg,nouappnd", str(home)], capture_output=True)
     hold = Path(tempfile.mkdtemp(prefix=".erpbot-old-", dir=str(home.parent)))  # root:… 700（試験では自分）
     os.chmod(hold, 0o700)
     os.rename(home, hold / "home")

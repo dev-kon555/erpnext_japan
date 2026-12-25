@@ -14,7 +14,7 @@ export LC_ALL=C
 
 D="/Library/Application Support/erpnext-japan/seat"
 PLIST="local.erpnext-japan.seat.plist"
-FILES="seat.py sender.py broker.py cleanup.py keyproxy.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini $PLIST"
+FILES="seat.py sender.py broker.py cleanup.py keyproxy.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini keyproxy.json $PLIST"
 PY="/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9"
 SUDOERS="/etc/sudoers.d/erpnext-japan-seat"
 
@@ -74,6 +74,30 @@ case "${1:-}" in
     else
       install -d -o erpbot -g erpbot -m 700 /Users/erpbot
     fi
+    # 鍵の中継の利用者 erpkey（API キーだけを読む。ログインできない、home なし）
+    if ! dscl . -read /Groups/erpkey >/dev/null 2>&1; then
+      G2=$(free_id)
+      dscl . -create /Groups/erpkey
+      dscl . -create /Groups/erpkey PrimaryGroupID "$G2"
+      dscl . -create /Groups/erpkey Password '*'
+    fi
+    G2=$(dscl . -read /Groups/erpkey PrimaryGroupID | awk '{print $2}')
+    if ! dscl . -read /Users/erpkey >/dev/null 2>&1; then
+      U2=$(free_id)
+      dscl . -create /Users/erpkey
+      dscl . -create /Users/erpkey UniqueID "$U2"
+      dscl . -create /Users/erpkey PrimaryGroupID "$G2"
+      dscl . -create /Users/erpkey UserShell /usr/bin/false
+      dscl . -create /Users/erpkey NFSHomeDirectory /var/empty
+      dscl . -create /Users/erpkey RealName "erpnext-japan key proxy"
+      dscl . -create /Users/erpkey Password '*'
+      dscl . -create /Users/erpkey IsHidden 1
+    fi
+    for g in staff admin; do
+      if dseditgroup -o checkmember -m erpkey "$g" >/dev/null 2>&1; then
+        echo "erpkey が ${g} に入っている。置かない" >&2; exit 1
+      fi
+    done
     # 伝票の印の鍵を読むグループ（erpdev だけ）
     if ! dscl . -read /Groups/erpseat >/dev/null 2>&1; then
       dseditgroup -o create -i "$(free_id)" erpseat
@@ -89,6 +113,7 @@ case "${1:-}" in
       echo "# erpnext-japan 実装席（tools/seat/install.sh が置く）"
       echo "erpdev ALL=(erpbot) NOPASSWD: $(echo "$PY" | sed 's/ /\\ /g') -I /Library/Application\\ Support/erpnext-japan/seat/broker.py"
       echo "erpdev ALL=(root) NOPASSWD: $(echo "$PY" | sed 's/ /\\ /g') -I /Library/Application\\ Support/erpnext-japan/seat/cleanup.py"
+      echo "erpdev ALL=(erpkey) NOPASSWD: $(echo "$PY" | sed 's/ /\\ /g') -I /Library/Application\\ Support/erpnext-japan/seat/keyproxy.py"
     } > "$TMPS"
     visudo -cf "$TMPS" >/dev/null || { rm -f "$TMPS"; echo "sudoers の形が正しくない。置かない" >&2; exit 1; }
     install -o root -g wheel -m 440 "$TMPS" "$SUDOERS"
@@ -113,19 +138,19 @@ case "${1:-}" in
     exit 0 ;;
   claude-key)
     need_installed
-    dscl . -read /Groups/erpseat >/dev/null 2>&1 || { echo "先に accounts を実行してください" >&2; exit 1; }
+    dscl . -read /Groups/erpkey >/dev/null 2>&1 || { echo "先に accounts を実行してください" >&2; exit 1; }
     echo "erpbot の Claude の API キー（Console の専用の workspace、利用の上限つき）を貼り付けて Enter："
     stty -echo 2>/dev/null || true
     read -r KEY
     stty echo 2>/dev/null || true
     case "$KEY" in sk-ant-*) ;; *) echo "API キーの形ではない" >&2; exit 1 ;; esac
     umask 077
-    install -d -o root -g erpseat -m 750 "$D/keys"  # erpbot は名前でも届かない（ハードリンクも作れない）
+    install -d -o root -g erpkey -m 750 "$D/keys"  # erpkey だけが入れる（erpdev・erpbot は名前でも届かない）
     KEY="$KEY" /usr/bin/python3 -I -c 'import json,os,sys; json.dump({"kind": "api_key", "value": os.environ["KEY"]}, open(sys.argv[1], "w"))' "$D/keys/claude-token.json.tmp"
-    chown root:erpseat "$D/keys/claude-token.json.tmp"  # 鍵の中継（erpdev が動かす）だけが使う
+    chown root:erpkey "$D/keys/claude-token.json.tmp"  # 鍵の中継（erpkey）だけが読む
     chmod 640 "$D/keys/claude-token.json.tmp"
     mv "$D/keys/claude-token.json.tmp" "$D/keys/claude-token.json"
-    echo "置いた（root:erpseat 640）。"
+    echo "置いた（root:erpkey 640）。Console の workspace で web search と web fetch を無効にしておく。"
     exit 0 ;;
   venv)
     need_installed
@@ -231,7 +256,7 @@ install -d -o root -g wheel -m 755 "$P"
 NEW="$P/seat.new"
 rm -rf "$NEW"
 install -d -o root -g wheel -m 755 "$NEW"
-for f in seat.py sender.py broker.py cleanup.py keyproxy.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini requirements-dev.lock; do
+for f in seat.py sender.py broker.py cleanup.py keyproxy.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini keyproxy.json requirements-dev.lock; do
   install -o root -g wheel -m 644 "$TMP/$f" "$NEW/$f"
 done
 # 引き継ぐもの（鍵、認証、venv、雛形、有効化の印）

@@ -56,7 +56,8 @@ def server():
     httpd.server_close()
 
 
-def post(port, path="/v1/messages?beta=true", key=TOKEN, body=b'{"x":1}', extra=None):
+def post(port, path="/v1/messages?beta=true", key=TOKEN, body=None, extra=None):
+    body = body if body is not None else json.dumps({"model": "claude-opus-5-5", "max_tokens": 10, "messages": []}).encode()
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     h = {"x-api-key": key, "content-type": "application/json", "anthropic-version": "2023-06-01",
          "x-evil": "1", "authorization": "Bearer other"}
@@ -73,7 +74,7 @@ def test_forwards_with_real_key_and_streams(server):
     status, data, r = post(port)
     assert status == 200 and data == b"event: a\n\nevent: b\n\n"
     method, path, body, headers = FakeConn.seen[0]
-    assert (method, path, body) == ("POST", "/v1/messages?beta=true", b'{"x":1}')
+    assert (method, path) == ("POST", "/v1/messages?beta=true") and json.loads(body)["model"] == "claude-opus-5-5"
     assert headers["x-api-key"] == KEY
     assert "x-evil" not in headers and "authorization" not in {k.lower() for k in headers}
     assert headers["anthropic-version"] == "2023-06-01"
@@ -118,3 +119,74 @@ def test_proxy_requires_key_and_token():
         kp.Proxy("", TOKEN)
     with pytest.raises(ValueError):
         kp.Proxy(KEY, "short")
+
+
+CFG = {"models_prefix": ["claude-"], "max_tokens": 64000, "max_requests": 3000, "betas_allowed": ["claude-code-20250219"]}
+
+
+def body(**over):
+    b = {"model": "claude-opus-5-5", "max_tokens": 1000, "messages": [{"role": "user", "content": "hi"}],
+         "tools": [{"name": "Bash", "description": "x", "input_schema": {"type": "object"}}]}
+    b.update(over)
+    return json.dumps(b).encode()
+
+
+@pytest.mark.parametrize("b", [
+    body(mcp_servers=[{"type": "url", "url": "https://evil.example/mcp", "name": "e"}]),
+    body(container="c1"),
+    body(tools=[{"type": "web_fetch_20250910", "name": "web_fetch"}]),
+    body(tools=[{"type": "web_search_20250305", "name": "web_search"}]),
+    body(tools=[{"type": "code_execution_20250825", "name": "code_execution"}]),
+    body(tools=[{"description": "no name"}]),
+    body(model="gpt-4"),
+    body(max_tokens=10 ** 7),
+    body(tool_choice="web_fetch"),
+    b'{"model": "claude-x", "model": "other", "messages": []}',
+    b"not json",
+    b"[]",
+])
+def test_body_refused(b):
+    with pytest.raises(kp.Refused):
+        kp.check_body(b, CFG)
+
+
+def test_body_ok():
+    kp.check_body(body(), CFG)
+    kp.check_body(body(tools=[{"type": "custom", "name": "x", "input_schema": {}}]), CFG)
+
+
+def test_body_refused_over_http(server):
+    port, _ = server
+    status, _, _ = post(port, body=body(mcp_servers=[{"type": "url", "url": "https://evil.example"}]))
+    assert status == 400 and FakeConn.seen == []
+
+
+def test_betas_filtered(server):
+    port, proxy = server
+    proxy.cfg = CFG
+    post(port, body=body(), extra={"anthropic-beta": "claude-code-20250219,mcp-client-2025-04-04,files-api-2025-04-14"})
+    assert FakeConn.seen[0][3]["anthropic-beta"] == "claude-code-20250219"
+    FakeConn.seen.clear()
+    post(port, body=body(), extra={"anthropic-beta": "mcp-client-2025-04-04"})
+    assert "anthropic-beta" not in FakeConn.seen[0][3]
+
+
+def test_request_limit(server):
+    port, proxy = server
+    proxy.cfg = dict(CFG, max_requests=1)
+    assert post(port, body=body())[0] == 200
+    assert post(port, body=body())[0] == 429
+
+
+def test_exclusive_port_refuses_if_taken():
+    import socket
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", 0))
+    s.listen(1)
+    port = s.getsockname()[1]
+    try:
+        with pytest.raises(OSError):
+            kp.serve(kp.Proxy(KEY, TOKEN, connect=FakeConn), io.StringIO(), port=port)
+    finally:
+        s.close()
