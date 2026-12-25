@@ -33,6 +33,7 @@ HERE = Path(__file__).resolve().parent
 INSTALL = Path(os.environ.get("SEAT_INSTALL", "/Library/Application Support/erpnext-japan/seat"))
 ENABLE = INSTALL / "ENABLE_SEAT"
 KEY_FILE = INSTALL / "ticket-key"          # root:erpseat 640
+TOKEN_FILE = INSTALL / "claude-token.json" # root:erpseat 640（erpbot は読めない）
 CHECKS = INSTALL / "checks.json"
 GITLEAKS_CONFIG = INSTALL / "gitleaks.toml"
 EMPTY_DIR = INSTALL / "empty"
@@ -307,7 +308,8 @@ def count_denials(line: bytes) -> int:
 
 def run_claude(tid: str, ticket: dict, clock=time.monotonic) -> str:
     """仲介の run を流し、STOP・期限・断った数・心拍を確かめる。終わり方を返す。"""
-    p = broker({"cmd": "run"}, popen=True)
+    auth = json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
+    p = broker({"cmd": "run", "auth": auth}, popen=True)
     denials, last_poll, last_peek, buf = 0, 0.0, clock(), b""
     exp = parse(ticket["expires_at"])
     reason = "done"
@@ -403,18 +405,24 @@ def process_ticket(tid: str, ticket: dict, used: dict) -> None:
     cleanup("full")
     if hashlib.sha256(tar).hexdigest() != tar_sha:
         raise Refused("tar が変わった")
-    sha, paths = sender.verify_and_build(CLONE, tar, base, ticket, sender_gitleaks(), GITLEAKS_CONFIG, EMPTY_DIR)
+    info = {}
+    sha, paths = sender.verify_and_build(CLONE, tar, base, ticket, sender_gitleaks(), GITLEAKS_CONFIG, EMPTY_DIR, info)
+    removed = info.get("removed_tests") or []
     if stopped():
         raise Refused("STOP")
     branch = sender.branch_name(ticket)
     sender.push(CLONE, sha, branch)
     check_text = "\n".join("- %s：%s" % (r.get("name"), "合格" if r.get("ok") else "不合格（%s）" % r.get("returncode"))
                            for r in results)
-    body = sender.pr_body((res.get("report.md") or "") + "\n\n### 検査（進行役が erpbot で実行）\n" + check_text, ticket, paths)
+    body = sender.pr_body((res.get("report.md") or "") + "\n\n### 検査（進行役が erpbot で実行）\n" + check_text, ticket, paths,
+                          removed)
     sender.text_secrets(body, sender_gitleaks(), GITLEAKS_CONFIG, EMPTY_DIR, CLONE.parent)
     if stopped():
         raise Refused("STOP")
-    url = sender.create_pr(branch, "作業単位 %s（実装席、伝票 %s）" % (ticket["unit"], tid), body)
+    title = "作業単位 %s（実装席、伝票 %s）" % (ticket["unit"], tid)
+    if removed:
+        title = "【テストのファイルを消した】" + title
+    url = sender.create_pr(branch, title, body)
     m = re.search(r"/pull/([0-9]+)", url)
     pr = int(m.group(1)) if m else None
     set_state(tid, "済んだ", None if all(r.get("ok") for r in results) else "検査に不合格がある", pr)

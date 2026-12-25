@@ -294,13 +294,30 @@ def test_build_argv_and_env(monkeypatch):
     assert env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1" and env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
 
 
-def test_read_token(tmp_path):
-    p = tmp_path / "t.json"
-    p.write_text(json.dumps({"kind": "api_key", "value": "sk-ant-x"}))
-    assert broker.read_token(p) == {"ANTHROPIC_API_KEY": "sk-ant-x"}
-    p.write_text(json.dumps({"kind": "other", "value": "x"}))
-    with pytest.raises(broker.Refused):
-        broker.read_token(p)
+def test_auth_env():
+    assert broker.auth_env({"kind": "api_key", "value": "sk-ant-x"}) == {"ANTHROPIC_API_KEY": "sk-ant-x"}
+    for bad in (None, {"kind": "other", "value": "x"}, {"kind": "api_key", "value": ""}, "sk-ant-x"):
+        with pytest.raises(broker.Refused):
+            broker.auth_env(bad)
+
+
+def test_deleted_tests_mark():
+    sender = load("sender")
+    entries = [{"status": "D", "path": "tests/tax/test_core.py"}, {"status": "M", "path": "tools/kpi/test_a.py"},
+               {"status": "D", "path": "tools/kpi/x_test.py"}, {"status": "D", "path": "tools/kpi/a.py"}]
+    assert sender.deleted_tests(entries) == ["tests/tax/test_core.py", "tools/kpi/x_test.py"]
+    body = sender.pr_body("r", {"id": "T20270110030000-abcdef", "unit": "21"}, [], ["tests/tax/test_core.py"])
+    assert body.startswith("**注意：テストのファイルを消した**")
+
+
+def test_checks_use_root_ini_and_settings_allow_them():
+    checks = json.loads((HERE / "checks.json").read_text())
+    settings = json.loads((HERE / "seat-settings.json").read_text())
+    for argv in checks.values():
+        assert "-c" in argv and argv[argv.index("-c") + 1].endswith("/seat/pytest.ini") and "--rootdir" in argv
+        assert "Bash(%s)" % " ".join(argv) in settings["permissions"]["allow"]
+    assert "defaultMode" not in settings["permissions"]
+    assert settings["sandbox"]["allowUnsandboxedCommands"] is False
 
 
 def test_check_env_has_no_credentials(monkeypatch, tmp_path):

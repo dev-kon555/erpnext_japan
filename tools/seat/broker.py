@@ -30,7 +30,7 @@ from pathlib import Path
 
 EXPECTED_USER = "erpbot"
 INSTALL = Path(os.environ.get("SEAT_INSTALL", "/Library/Application Support/erpnext-japan/seat"))
-TOKEN_FILE = INSTALL / "claude-token.json"   # root:erpbot 640
+TOKEN_FILE = INSTALL / "claude-token.json"   # root:erpseat 640（erpbot は読めない。進行役が run で渡す）
 SETTINGS = INSTALL / "seat-settings.json"
 CHECKS = INSTALL / "checks.json"
 ENABLE = INSTALL / "ENABLE_SEAT"
@@ -46,6 +46,7 @@ TICKET_FILE = HOME / "seat-ticket.json"
 TIME_LIMIT = 60 * 60
 CHECK_LIMIT = 15 * 60
 POLL = 10
+MIN_FREE = 2 * 1024 * 1024 * 1024  # 空き容量の下限（ディスクを埋めさせない）
 MAX_HEADER = 64 * 1024
 MAX_TAR = 20 * 1024 * 1024
 MAX_FILE = 5 * 1024 * 1024
@@ -61,7 +62,8 @@ PROMPT = """あなたは erpnext_japan の実装席に自動で起こされた C
 
 規則：
 1. 伝票の purpose と done_when に沿って、allowed_paths の中のファイルだけを作成・修正する。それ以外の場所を変えても送られない。
-2. 検査は、伝票の checks にある命令だけを、そのとおりに Bash で動かせる（一覧は {checks}）。ネットワークは使えない。
+2. 検査は、次の命令だけを、そのとおりに（引用符も含めて）Bash で動かせる。ネットワークは使えない。
+{checks}
 3. 進み具合を 5 分ごとに {out}/heartbeat.json に書く（{{"at": "UTC の日時", "step": "短い説明"}}）。
 4. 終わったら {out}/report.md に日本語で報告を書く：したこと、検査の結果、残ったこと。PR の本文になる。
 5. 決められないこと・範囲を広げる必要があることは、{out}/question.md に書いて終わる。自分で範囲を広げない。
@@ -140,12 +142,13 @@ def load_checks(path: Path | None = None) -> dict:
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, list) and all(isinstance(x, str) for x in v)}
 
 
-def read_token(path: Path | None = None) -> dict:
-    """{"kind": "oauth"|"api_key", "value": "..."} を読み、Claude に渡す環境の変数にする。"""
-    data = json.loads((path or TOKEN_FILE).read_text(encoding="utf-8"))
+def auth_env(data) -> dict:
+    """進行役が渡した {"kind": "api_key", "value": "..."} を、Claude に渡す環境の変数にする。"""
+    if not isinstance(data, dict):
+        raise Refused("認証が渡されていない")
     kind, value = data.get("kind"), data.get("value")
-    if not isinstance(value, str) or not value:
-        raise Refused("認証のファイルが読めない")
+    if not isinstance(value, str) or not value or len(value) > 500:
+        raise Refused("認証の形が違う")
     if kind == "oauth":
         return {"CLAUDE_CODE_OAUTH_TOKEN": value}
     if kind == "api_key":
@@ -174,8 +177,7 @@ def build_argv(claude: str, settings: str, prompt: str) -> list:
         "--settings", settings,
         "--strict-mcp-config",
         "--tools", "Read,Grep,Glob,Edit,Write,Bash",
-        "--permission-mode", "dontAsk",
-        "--permission-prompts", "none",
+        "--permission-prompts", "none",  # 許可の規則に無いものは尋ねずに断る（SCRUB があると dontAsk は default に戻される）
         "--no-session-persistence",
         "--output-format", "stream-json",
         "--verbose",
@@ -211,6 +213,9 @@ def stream(p: subprocess.Popen, deadline: float, out=None, stop_file: Path = ROO
             if stop_file.exists():
                 reason = "stop"
                 break
+            if shutil.disk_usage(str(HOME)).free < MIN_FREE:
+                reason = "disk"
+                break
             if t >= deadline:
                 reason = "timeout"
                 break
@@ -230,9 +235,12 @@ def cmd_run(header: dict, body: bytes) -> dict:
     if ROOT_STOP.exists():
         raise Refused("STOP")
     settings = json.dumps(json.loads(SETTINGS.read_text(encoding="utf-8")), ensure_ascii=False)
-    prompt = PROMPT.format(ticket=json.dumps(ticket, ensure_ascii=False, indent=1), work=WORK, checks=CHECKS, out=OUT)
+    import shlex
+    checks = load_checks()
+    lines = "\n".join("   %s" % " ".join(shlex.quote(x) for x in checks[n]) for n in ticket.get("checks", []) if n in checks)
+    prompt = PROMPT.format(ticket=json.dumps(ticket, ensure_ascii=False, indent=1), work=WORK, checks=lines, out=OUT)
     (HOME / "tmp").mkdir(mode=0o700, exist_ok=True)
-    p = subprocess.Popen(build_argv(CLAUDE, settings, prompt), cwd=str(WORK), env=build_env(read_token()),
+    p = subprocess.Popen(build_argv(CLAUDE, settings, prompt), cwd=str(WORK), env=build_env(auth_env(header.get("auth"))),
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                          start_new_session=True)
     reason = stream(p, deadline_for(ticket, time.monotonic()))
@@ -281,7 +289,7 @@ def read_regular(path: Path, limit: int) -> bytes | None:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > limit:
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid() or st.st_size > limit:
             return None
         with os.fdopen(fd, "rb", closefd=False) as f:
             return f.read(limit)

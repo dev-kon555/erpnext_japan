@@ -26,7 +26,7 @@ from pathlib import Path
 BOT = "erpbot"
 INSTALL = Path("/Library/Application Support/erpnext-japan/seat")
 TEMPLATE = INSTALL / "home-template"
-SHARED_DIRS = (Path("/private/tmp"), Path("/private/var/tmp"), Path("/Users/Shared"))
+SHARED_DIRS = (Path("/private/tmp"), Path("/private/var/tmp"), Path("/Users/Shared"), Path("/Library/Caches"))
 VAR_FOLDERS = Path("/private/var/folders")
 CRONTAB = Path("/usr/lib/cron/tabs")
 MAX_ROUNDS = 30
@@ -105,27 +105,37 @@ def rebuild_home(home: Path, uid: int, gid: int, template: Path = TEMPLATE) -> N
 
 
 def sweep(dirs, uid: int) -> list:
-    """全員が書ける場所から、uid の持ち物を消す（中の深さも見る。リンクはたどらない）。"""
+    """全員が書ける場所から、uid の持ち物だけを消す。
+
+    下の深さから順に見て、uid の持ち物のファイル・リンクを消し、uid の持ち物のフォルダは空になったときだけ消す
+    （uid のフォルダの中にある他人のファイルは消さない）。リンクはたどらず、マウントの境目（st_dev）を越えない。
+    """
     removed = []
     for d in dirs:
-        if not d.is_dir():
+        try:
+            top = d.lstat()
+        except OSError:
             continue
-        for root, subdirs, files in os.walk(d, followlinks=False):
-            for n in list(subdirs) + files:
+        if not stat.S_ISDIR(top.st_mode):
+            continue
+        for root, subdirs, files in os.walk(d, topdown=False, followlinks=False):
+            for n in files + subdirs:
                 p = Path(root) / n
                 try:
                     st = p.lstat()
                 except OSError:
                     continue
-                if st.st_uid == uid:
-                    clear_flags(p)
-                    try:
-                        remove(p)
-                        removed.append(str(p))
-                    except OSError:
-                        pass
-                    if n in subdirs:
-                        subdirs.remove(n)
+                if st.st_dev != top.st_dev or st.st_uid != uid:
+                    continue
+                clear_flags(p) if not stat.S_ISLNK(st.st_mode) else None
+                try:
+                    if stat.S_ISDIR(st.st_mode):
+                        p.rmdir()  # 空のときだけ消える
+                    else:
+                        p.unlink()
+                    removed.append(str(p))
+                except OSError:
+                    pass
     return removed
 
 

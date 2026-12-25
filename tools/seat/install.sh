@@ -14,7 +14,7 @@ export LC_ALL=C
 
 D="/Library/Application Support/erpnext-japan/seat"
 PLIST="local.erpnext-japan.seat.plist"
-FILES="seat.py sender.py broker.py cleanup.py seat_hook.py seat-settings.json checks.json gitleaks.toml $PLIST"
+FILES="seat.py sender.py broker.py cleanup.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini $PLIST"
 PY="/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9"
 SUDOERS="/etc/sudoers.d/erpnext-japan-seat"
 
@@ -113,7 +113,7 @@ case "${1:-}" in
     exit 0 ;;
   claude-key)
     need_installed
-    dscl . -read /Groups/erpbot >/dev/null 2>&1 || { echo "先に accounts を実行してください" >&2; exit 1; }
+    dscl . -read /Groups/erpseat >/dev/null 2>&1 || { echo "先に accounts を実行してください" >&2; exit 1; }
     echo "erpbot の Claude の API キー（Console の専用の workspace、利用の上限つき）を貼り付けて Enter："
     stty -echo 2>/dev/null || true
     read -r KEY
@@ -121,10 +121,10 @@ case "${1:-}" in
     case "$KEY" in sk-ant-*) ;; *) echo "API キーの形ではない" >&2; exit 1 ;; esac
     umask 077
     KEY="$KEY" /usr/bin/python3 -I -c 'import json,os,sys; json.dump({"kind": "api_key", "value": os.environ["KEY"]}, open(sys.argv[1], "w"))' "$D/claude-token.json.tmp"
-    chown root:erpbot "$D/claude-token.json.tmp"
+    chown root:erpseat "$D/claude-token.json.tmp"  # erpbot は読めない。進行役（erpdev）が読んで仲介に渡す
     chmod 640 "$D/claude-token.json.tmp"
     mv "$D/claude-token.json.tmp" "$D/claude-token.json"
-    echo "置いた（root:erpbot 640）。"
+    echo "置いた（root:erpseat 640）。"
     exit 0 ;;
   venv)
     need_installed
@@ -230,7 +230,7 @@ install -d -o root -g wheel -m 755 "$P"
 NEW="$P/seat.new"
 rm -rf "$NEW"
 install -d -o root -g wheel -m 755 "$NEW"
-for f in seat.py sender.py broker.py cleanup.py seat_hook.py seat-settings.json checks.json gitleaks.toml requirements-dev.lock; do
+for f in seat.py sender.py broker.py cleanup.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini requirements-dev.lock; do
   install -o root -g wheel -m 644 "$TMP/$f" "$NEW/$f"
 done
 # 引き継ぐもの（鍵、認証、venv、雛形、有効化の印）

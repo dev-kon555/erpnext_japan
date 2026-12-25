@@ -46,8 +46,6 @@ FORBIDDEN_PREFIXES = (
     ".pre-commit-config.yaml",
     ".gitleaks.toml",
     ".gitmodules",
-    "pyproject.toml",
-    "mcp-server/pyproject.toml",
     "mcp-server/requirements",
     "tools/issue-watcher/",
     "tools/relay/",
@@ -59,7 +57,7 @@ FORBIDDEN_PREFIXES = (
 )
 # どの深さでも禁止の名前
 FORBIDDEN_NAMES = ("claude.md", ".gitattributes", ".gitleaksignore", "conftest.py", "pytest.ini", "setup.cfg",
-                   "tox.ini")
+                   "tox.ini", "pyproject.toml", ".coveragerc", "codeowners")
 # 税ロジックに関わる場所（含めば PR に「税ロジック：別系統レビュー待ち」と書く。広めに当てる）
 TAX_HINTS = ("tax", "erpnext_japan/accounting/", "erpnext_japan/printing.py", "tests/reference/")
 
@@ -326,8 +324,23 @@ def neutralize(text: str, limit: int = 20000) -> str:
     return text[:limit]
 
 
-def pr_body(report: str, ticket: dict, paths) -> str:
-    lines = [neutralize(report or "（報告なし）"), "", "---",
+def deleted_tests(entries) -> list:
+    """消したテストのファイル（PR に目立つ印を付ける）。"""
+    out = []
+    for e in entries:
+        p = e["path"].lower()
+        name = p.rsplit("/", 1)[-1]
+        if e["status"] == "D" and (name.startswith("test_") or name.endswith("_test.py") or p.startswith("tests/")
+                                   or "/tests/" in p):
+            out.append(e["path"])
+    return out
+
+
+def pr_body(report: str, ticket: dict, paths, removed_tests=()) -> str:
+    lines = []
+    if removed_tests:
+        lines += ["**注意：テストのファイルを消した**（%s）" % ", ".join(removed_tests[:20]), ""]
+    lines += [neutralize(report or "（報告なし）"), "", "---",
              "実装席（伝票 %s、作業単位 %s）が作成。自動マージなし。別の席の検査待ち。" % (ticket["id"], ticket["unit"])]
     if is_tax(paths):
         lines.append("税ロジック：別系統レビュー待ち")
@@ -378,11 +391,16 @@ def comment(issue: int, text: str, runner=subprocess.run) -> None:
 
 
 def verify_and_build(clone: Path, tar_data: bytes, base: str, ticket: dict, gitleaks: str, config: Path,
-                     empty_dir: Path) -> tuple[str, list[str]]:
-    """tar を確かめ、作ったコミットの SHA と、変えたパスの一覧を返す。送るのは呼ぶ側。"""
+                     empty_dir: Path, info: dict | None = None) -> tuple[str, list[str]]:
+    """tar を確かめ、作ったコミットの SHA と、変えたパスの一覧を返す。送るのは呼ぶ側。
+
+    info を渡すと、消したテストのファイルの一覧を info["removed_tests"] に入れる。
+    """
     manifest = base_manifest(clone, base)
     entries = changes(manifest, read_tar(tar_data))
     check_entries(entries, ticket["allowed_paths"])
+    if info is not None:
+        info["removed_tests"] = deleted_tests(entries)
     scan_secrets(clone, entries, gitleaks, config, empty_dir)
     sha = build_commit(clone, base, entries, ticket)
     # 作ったコミットと基点の差分が、確かめた変更と同じであることを確かめ直す
