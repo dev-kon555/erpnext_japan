@@ -1,0 +1,47 @@
+{
+  "disableAllHooks": false,
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Read(//Users/erpbot/work/**)",
+      "Edit(//Users/erpbot/work/**)",
+      "Write(//Users/erpbot/work/**)",
+      "Read(//Users/erpbot/seat-out/**)",
+      "Edit(//Users/erpbot/seat-out/**)",
+      "Write(//Users/erpbot/seat-out/**)"
+    ],
+    "deny": [
+      "WebFetch",
+      "WebSearch",
+      "NotebookEdit",
+      "Read(//Library/Application Support/erpnext-japan/seat/claude-token.json)",
+      "Read(~/.ssh/**)",
+      "Read(//Users/erpdev/**)",
+      "Read(//private/var/erpnext-japan/**)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": false,
+    "allowUnsandboxedCommands": false,
+    "network": {
+      "allowedDomains": [],
+      "allowUnixSockets": [],
+      "allowLocalBinding": false
+    }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9 -I '/Library/Application Support/erpnext-japan/seat/seat_hook.py'",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
