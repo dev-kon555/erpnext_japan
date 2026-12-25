@@ -38,11 +38,18 @@ class Refused(Exception):
 
 def bot_account(name: str = BOT) -> pwd.struct_passwd:
     pw = pwd.getpwnam(name)
-    if pw.pw_uid < 400 or pw.pw_uid == 0 or pw.pw_dir != "/Users/%s" % name:
+    others = set()
+    for n in ("erpdev", "erprelay", "erpkey", "root"):
+        try:
+            others.add(pwd.getpwnam(n).pw_uid)
+        except KeyError:
+            pass
+    if pw.pw_uid < 400 or pw.pw_uid in others or pw.pw_dir != "/Users/%s" % name:
         raise Refused("erpbot の利用者の形が違う")
-    out = subprocess.run(["/usr/sbin/dseditgroup", "-o", "checkmember", "-m", name, "admin"], capture_output=True)
-    if out.returncode == 0:
-        raise Refused("erpbot が admin に入っている")
+    for g in ("admin", "staff"):
+        out = subprocess.run(["/usr/sbin/dseditgroup", "-o", "checkmember", "-m", name, g], capture_output=True)
+        if out.returncode == 0:
+            raise Refused("erpbot が %s に入っている" % g)
     return pw
 
 
@@ -120,8 +127,9 @@ def rebuild_home(home: Path, uid: int, gid: int, template: Path = TEMPLATE) -> N
 def sweep(dirs, uid: int) -> list:
     """全員が書ける場所から、uid の持ち物だけを消す。
 
+    os.fwalk と dir_fd を使い、パスをたどり直さない（途中をリンクに替えられても、別の場所のものを消さない）。
     下の深さから順に見て、uid の持ち物のファイル・リンクを消し、uid の持ち物のフォルダは空になったときだけ消す
-    （uid のフォルダの中にある他人のファイルは消さない）。リンクはたどらず、マウントの境目（st_dev）を越えない。
+    （uid のフォルダの中の他人のファイルは消さない）。マウントの境目（st_dev）を越えない。消せない印のものは残る。
     """
     removed = []
     for d in dirs:
@@ -131,22 +139,20 @@ def sweep(dirs, uid: int) -> list:
             continue
         if not stat.S_ISDIR(top.st_mode):
             continue
-        for root, subdirs, files in os.walk(d, topdown=False, followlinks=False):
+        for root, subdirs, files, dfd in os.fwalk(str(d), topdown=False, follow_symlinks=False):
             for n in files + subdirs:
-                p = Path(root) / n
                 try:
-                    st = p.lstat()
+                    st = os.stat(n, dir_fd=dfd, follow_symlinks=False)
                 except OSError:
                     continue
                 if st.st_dev != top.st_dev or st.st_uid != uid:
                     continue
-                clear_flags(p) if not stat.S_ISLNK(st.st_mode) else None
                 try:
                     if stat.S_ISDIR(st.st_mode):
-                        p.rmdir()  # 空のときだけ消える
+                        os.rmdir(n, dir_fd=dfd)  # 空のときだけ消える
                     else:
-                        p.unlink()
-                    removed.append(str(p))
+                        os.unlink(n, dir_fd=dfd)
+                    removed.append(os.path.join(root, n))
                 except OSError:
                     pass
     return removed
@@ -170,7 +176,7 @@ def bot_var_folders(uid: int, base: Path = VAR_FOLDERS) -> list:
             except OSError:
                 continue
             if stat.S_ISDIR(st.st_mode) and st.st_uid == uid:
-                out += [b / "T", b / "C"]
+                out += [b / "T", b / "C", b / "0", b / "X"]
     return out
 
 
@@ -211,15 +217,14 @@ def main() -> int:
             raise Refused("erpbot のプロセスが残った: %d" % left)
         res["procs"] = "done"
         if mode == "full":
+            usage = subprocess.run(["/usr/bin/du", "-sk", pw.pw_dir], capture_output=True, text=True).stdout.split()
+            res["home_kb"] = int(usage[0]) if usage and usage[0].isdigit() else None  # 作り直す前に測る
             rebuild_home(Path(pw.pw_dir), pw.pw_uid, pw.pw_gid)
-            res["swept"] = len(sweep(SHARED_DIRS, pw.pw_uid))
-            clear_contents(bot_var_folders(pw.pw_uid))
+            res["swept"] = len(sweep(list(SHARED_DIRS) + bot_var_folders(pw.pw_uid), pw.pw_uid))
             tab = CRONTAB / BOT
             if tab.exists() or tab.is_symlink():
                 tab.unlink()
                 res["crontab_removed"] = True
-            usage = subprocess.run(["/usr/bin/du", "-sk", pw.pw_dir], capture_output=True, text=True).stdout.split()
-            res["home_kb"] = int(usage[0]) if usage and usage[0].isdigit() else None
         res["ok"] = True
     except (Refused, OSError, ValueError, KeyError) as e:
         res["error"] = str(e)[:300]

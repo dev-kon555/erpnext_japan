@@ -105,7 +105,10 @@ case "${1:-}" in
     dseditgroup -o edit -a erpdev -t user erpseat
     # 常駐の手段を止める
     for f in /usr/lib/cron/cron.deny /usr/lib/cron/at.deny; do
-      grep -qx erpbot "$f" 2>/dev/null || echo erpbot >> "$f"
+      if ! grep -qx erpbot "$f" 2>/dev/null; then
+        [ -s "$f" ] && [ "$(tail -c 1 "$f" | od -An -c | tr -d ' ')" != '\n' ] && echo >> "$f"
+        echo erpbot >> "$f"
+      fi
     done
     # sudoers：仲介（erpbot として）と後片付け（root として）だけ。引数まで固定
     TMPS=$(mktemp /private/var/root/erpnext-japan-sudoers.XXXXXX)
@@ -156,13 +159,35 @@ case "${1:-}" in
     need_installed
     P312="${2:-}"
     [ -x "$P312" ] || { echo "Python 3.12 の実体のパスを指定してください" >&2; exit 1; }
-    "$P312" -c 'import sys; assert sys.version_info[:2] == (3, 12)' || { echo "Python 3.12 ではない" >&2; exit 1; }
+    # root で動かすので、Python の実体と上のフォルダが root の持ち物で、ほかの人が書けないことを確かめる
+    REAL=$(/usr/bin/python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$P312")
+    /usr/bin/python3 -I - "$REAL" <<'PY' || { echo "Python 3.12 の実体か上のフォルダが root の持ち物ではない、またはほかの人が書ける" >&2; exit 1; }
+import os, stat, sys
+p = sys.argv[1]
+while True:
+    st = os.lstat(p)
+    if st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        sys.exit(1)
+    if p == "/":
+        break
+    p = os.path.dirname(p)
+PY
+    "$REAL" -I -c 'import sys; assert sys.version_info[:2] == (3, 12)' || { echo "Python 3.12 ではない" >&2; exit 1; }
+    P312="$REAL"
     rm -rf "$D/venv"
     "$P312" -I -m venv "$D/venv"
-    "$D/venv/bin/python" -I -m pip install --quiet --require-hashes --no-deps -r "$D/requirements-dev.lock"
+    "$D/venv/bin/python" -I -m pip install --quiet --require-hashes --no-deps --only-binary=:all: -r "$D/requirements-dev.lock"
     chown -R root:wheel "$D/venv"
     chmod -R go-w "$D/venv"
     echo "検査の venv を置いた（root の持ち物）。"
+    exit 0 ;;
+  claude-bin)
+    need_installed
+    SRC="${2:-}"
+    [ -f "$SRC" ] && [ ! -L "$SRC" ] || { echo "Claude Code の実行ファイルのパスを指定してください（リンクではないもの）" >&2; exit 1; }
+    install -d -o root -g wheel -m 755 "$D/claude"
+    install -o root -g wheel -m 755 "$SRC" "$D/claude/claude"
+    echo "Claude Code を root の持ち物として置いた：$D/claude/claude（$("$D/claude/claude" --version 2>/dev/null || echo 版が読めない)）"
     exit 0 ;;
   enable)
     need_installed
@@ -171,6 +196,7 @@ case "${1:-}" in
     done
     [ -f "$SUDOERS" ] || { echo "先に accounts を実行してください" >&2; exit 1; }
     [ -x "$D/venv/bin/python" ] || { echo "先に venv を実行してください" >&2; exit 1; }
+    [ -x "$D/claude/claude" ] || { echo "先に claude-bin を実行してください" >&2; exit 1; }
     [ "$(stat -f '%Lp' /Users/erpdev)" = 700 ] || { echo "/Users/erpdev を 700 にしてから有効にする（設計 前提 7）" >&2; exit 1; }
     touch "$D/ENABLE_SEAT"
     chown root:wheel "$D/ENABLE_SEAT"
@@ -193,7 +219,7 @@ case "${1:-}" in
     echo "プログラムと sudoers を取り外した。利用者 erpbot・グループは残した（消すのはオーナーの判断）。"
     exit 0 ;;
   install) ;;
-  *) echo "使い方：install.sh install <SHA> | accounts | ticket-key | claude-key | venv <python3.12> | enable | disable | uninstall" >&2; exit 1 ;;
+  *) echo "使い方：install.sh install <SHA> | accounts | ticket-key | claude-key | claude-bin <path> | venv <python3.12> | enable | disable | uninstall" >&2; exit 1 ;;
 esac
 
 SHA="${2:-}"
@@ -265,7 +291,7 @@ for keep in ticket-key ENABLE_SEAT; do
     cp -p "$D/$keep" "$NEW/$keep"
   fi
 done
-for keepd in venv home-template empty keys; do
+for keepd in venv home-template empty keys claude; do
   if [ -d "$D/$keepd" ]; then
     cp -Rp "$D/$keepd" "$NEW/$keepd"
   fi

@@ -195,6 +195,7 @@ def test_hook_allows(hk, tool, ti):
 
 
 @pytest.mark.parametrize("tool,ti", [
+    ("Read", {"file_path": "/Library/Application Support/erpnext-japan/seat/keys/claude-token.json"}),
     ("Read", {"file_path": "/Users/erpdev/.config/gh/hosts.yml"}),
     ("Read", {"file_path": "../../etc/passwd"}),
     ("Write", {"file_path": "CLAUDE.md", "content": "x"}),
@@ -327,9 +328,16 @@ def test_checks_use_root_ini_and_settings_allow_them():
 def test_check_env_has_no_credentials(monkeypatch, tmp_path):
     seen = {}
 
-    def fake_run(argv, **kw):
-        seen["argv"], seen["env"] = argv, kw["env"]
-        return subprocess.CompletedProcess(argv, 0, b"ok", b"")
+    class FakePopen:
+        def __init__(self, argv, **kw):
+            seen["argv"], seen["env"] = argv, kw["env"]
+            self.returncode, self.pid = 0, 1
+
+        def poll(self):
+            return 0
+
+        def wait(self):
+            return 0
 
     checks = tmp_path / "checks.json"
     checks.write_text(json.dumps(CHECKS))
@@ -337,14 +345,65 @@ def test_check_env_has_no_credentials(monkeypatch, tmp_path):
     monkeypatch.setattr(broker, "HOME", tmp_path)
     monkeypatch.setattr(broker, "WORK", tmp_path)
     monkeypatch.setattr(broker, "ROOT_STOP", tmp_path / "STOP")
-    monkeypatch.setattr(broker.subprocess, "run", fake_run)
+    monkeypatch.setattr(broker.subprocess, "Popen", FakePopen)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-leak")
     res = broker.cmd_check({"name": "pytest-kpi"}, b"")
     assert res["ok"] and seen["argv"][0] == "/usr/bin/sandbox-exec"
-    assert "sk-ant-leak" not in json.dumps(seen["env"]) and "(deny network*)" in seen["argv"][2]
-    assert "claude-token.json" in seen["argv"][2] and "keys" in seen["argv"][2]
+    prof = seen["argv"][2]
+    assert "sk-ant-leak" not in json.dumps(seen["env"]) and "(deny network*)" in prof
+    assert "/keys" in prof and "(deny mach-lookup)" in prof and '"/bin/launchctl"' in prof
     with pytest.raises(broker.Refused):
         broker.cmd_check({"name": "unknown"}, b"")
+
+
+def test_sandbox_profile_really_blocks(tmp_path):
+    """sandbox-exec の規則で、作業のフォルダの外への書き込みとネットワークが断られ、Python は動くこと（実機）。"""
+    work, tmp = tmp_path / "w", tmp_path / "t"
+    work.mkdir()
+    tmp.mkdir()
+    prof = broker.SANDBOX_PROFILE.format(work=work.resolve(), tmp=tmp.resolve(), install=tmp_path / "inst")
+    code = ("import socket,sys,pathlib\n"
+            "pathlib.Path('ok.txt').write_text('x')\n"
+            "try:\n  open(sys.argv[1],'w'); print('WRITE-OUTSIDE')\nexcept OSError: pass\n"
+            "try:\n  socket.create_connection(('127.0.0.1', 22), timeout=2); print('NET')\nexcept OSError: pass\n"
+            "print('DONE')\n")
+    r = subprocess.run(["/usr/bin/sandbox-exec", "-p", prof, "/usr/bin/python3", "-I", "-c", code,
+                        str(tmp_path / "outside.txt")], cwd=str(work), capture_output=True, text=True, timeout=60)
+    assert "DONE" in r.stdout, r.stderr
+    assert "WRITE-OUTSIDE" not in r.stdout and "NET" not in r.stdout
+    assert (work / "ok.txt").exists() and not (tmp_path / "outside.txt").exists()
+    r2 = subprocess.run(["/usr/bin/sandbox-exec", "-p", prof, "/bin/launchctl", "list"], capture_output=True, timeout=30)
+    assert r2.returncode != 0
+
+
+def test_parse_broker_output_requires_nonce_shape():
+    out = b'{"type":"x"}\n{"ok": true, "nonce": "fake"}\n' + b'\n{"ok": true, "end": "done", "nonce": "real"}\n'
+    res, _ = seat.parse_broker_output(out)
+    assert res["nonce"] == "real"
+
+
+def test_count_denials_seat_marker_and_result():
+    ev = {"type": "user", "message": {"content": [{"type": "tool_result", "is_error": True,
+                                                    "content": "SEAT-DENY: 作業のフォルダの外"}]}}
+    assert seat.count_denials(json.dumps(ev).encode()) == 1
+    assert seat.count_denials(json.dumps({"type": "result", "permission_denials": [1, 2, 3]}).encode()) == 3
+
+
+def test_load_used_broken_stops(tmp_path, monkeypatch):
+    monkeypatch.setattr(seat, "USED", tmp_path / "used.json")
+    assert seat.load_used()["nonces"] == []
+    (tmp_path / "used.json").write_text("{broken")
+    with pytest.raises(ValueError):
+        seat.load_used()
+    (tmp_path / "used.json").write_text('{"nonces": []}')
+    with pytest.raises(ValueError):
+        seat.load_used()
+
+
+def test_hook_denial_has_marker(hk, monkeypatch, capsys):
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps({"tool_name": "WebFetch", "tool_input": {}})))
+    assert hook.main() == 2
+    assert capsys.readouterr().err.startswith("SEAT-DENY:")
 
 
 def test_stream_stops_on_stop_file(tmp_path):
@@ -403,3 +462,46 @@ def test_kill_all_loops_until_empty():
 
     assert cleanup.kill_all(999, run=run, kill=lambda p, s: killed.append(p), sleep=lambda x: None) == 0
     assert killed == [111, 222, 111, 222]
+
+
+def fake_broker_factory(script):
+    def fake(header, body=b"", timeout=120, popen=False):
+        code = script.replace("NONCE", header.get("nonce", ""))
+        return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stdin=subprocess.PIPE)
+    return fake
+
+
+def test_stream_broker_ok_and_nonce(monkeypatch, tmp_path):
+    monkeypatch.setattr(seat, "ERP_STOP", tmp_path / "STOP")
+    monkeypatch.setattr(seat, "ROOT_STOP", tmp_path / "RSTOP")
+    monkeypatch.setattr(seat, "cleanup", lambda mode: {"ok": True})
+    monkeypatch.setattr(seat, "broker", fake_broker_factory(
+        "import json\nprint(json.dumps({'type':'x'}))\nprint()\nprint(json.dumps({'ok': True, 'end': 'done', 'nonce': 'NONCE'}))"))
+    res, end = seat.stream_broker({"cmd": "run"}, b"", 1e18)
+    assert end == "done" and res["ok"]
+
+
+@pytest.mark.parametrize("script,expect", [
+    ("import json\nprint()\nprint(json.dumps({'ok': True, 'end': 'done', 'nonce': 'forged'}))", "broker:"),
+    ("import json\nprint()\nprint(json.dumps({'ok': False, 'end': 'timeout', 'nonce': 'NONCE'}))", "broker:timeout"),
+    ("import json\nprint()\nprint(json.dumps({'ok': False, 'end': 'disk', 'nonce': 'NONCE'}))", "broker:disk"),
+    ("import sys\nsys.exit(1)", "broker:"),
+])
+def test_stream_broker_not_done(monkeypatch, tmp_path, script, expect):
+    monkeypatch.setattr(seat, "ERP_STOP", tmp_path / "STOP")
+    monkeypatch.setattr(seat, "ROOT_STOP", tmp_path / "RSTOP")
+    monkeypatch.setattr(seat, "cleanup", lambda mode: {"ok": True})
+    monkeypatch.setattr(seat, "broker", fake_broker_factory(script))
+    res, end = seat.stream_broker({"cmd": "run"}, b"", 1e18)
+    assert end.startswith(expect) and end != "done"
+
+
+def test_stream_broker_stop(monkeypatch, tmp_path):
+    (tmp_path / "STOP").write_text("x")
+    monkeypatch.setattr(seat, "ERP_STOP", tmp_path / "STOP")
+    monkeypatch.setattr(seat, "ROOT_STOP", tmp_path / "RSTOP")
+    called = []
+    monkeypatch.setattr(seat, "cleanup", lambda mode: called.append(mode) or {"ok": True})
+    monkeypatch.setattr(seat, "broker", fake_broker_factory("import time\nwhile True:\n print('x', flush=True)\n time.sleep(0.2)"))
+    _, end = seat.stream_broker({"cmd": "run"}, b"", 1e18)
+    assert end == "stop" and "procs" in called

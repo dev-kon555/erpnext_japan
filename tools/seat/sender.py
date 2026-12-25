@@ -73,6 +73,8 @@ class Rejected(Exception):
 def glob_match(pattern: str, path: str) -> bool:
     """`*` は / をまたがない。`**` はまたぐ（0 個以上の区切りを含む）。大文字・小文字を区別しない。"""
     pat, p = pattern.lower(), path.lower()
+    if pat.count("**") > 4:  # 正規表現の後戻りを増やしすぎない
+        return False
     rx, i = "", 0
     while i < len(pat):
         if pat.startswith("**/", i):
@@ -242,6 +244,16 @@ def check_entries(entries: list[dict], allowed_paths: list[str]) -> None:
             raise Rejected("1 MB を超えるファイル: %s" % p)
 
 
+SECRET_RE = re.compile(rb"sk-ant-[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{8,}-tna-ks|gh[pousr]_[A-Za-z0-9]{30,}")
+
+
+def raw_secret_scan(files: dict) -> None:
+    """gitleaks の外で、どのファイル・本文にも、認証の形（逆順を含む）が無いことを確かめる（allowlist に頼らない）。"""
+    for name, data in files.items():
+        if data is not None and SECRET_RE.search(data):
+            raise Rejected("認証の形を含む: %s" % name)
+
+
 def scan_secrets(clone: Path, entries: list[dict], gitleaks: str, config: Path, empty_dir: Path) -> None:
     """変えたファイルの中身を一時フォルダに出し、root の設定の gitleaks で確かめる。"""
     if not gitleaks or not Path(gitleaks).is_file():
@@ -320,10 +332,19 @@ def branch_name(ticket: dict) -> str:
     return "auto/u%s-%s" % (ticket["unit"], ticket["id"])
 
 
+def _bad_char(c: str) -> bool:
+    o = ord(c)
+    if c in "\n\t":
+        return False
+    return (o < 0x20 or 0x7f <= o <= 0x9f or o in (0x061c, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2028, 0x2029, 0xfeff)
+            or 0x202a <= o <= 0x202e or 0x2060 <= o <= 0x2069)
+
+
 def neutralize(text: str, limit: int = 20000) -> str:
-    """本文の @名前 で人を呼ばない。制御文字を除く。長さを切る。"""
-    text = "".join(c for c in text if c in "\n\t" or ord(c) >= 0x20)
+    """本文で人を呼ばない（@）、Issue を閉じない（# と /issues/ の URL）。制御文字・文字の向きを変える文字を除く。"""
+    text = "".join(c for c in text if not _bad_char(c))
     text = text.replace("@", "＠").replace("#", "＃")
+    text = re.sub(r"(?i)/(issues|pull)/", r"／\1／", text)
     return text[:limit]
 
 
@@ -402,6 +423,7 @@ def verify_and_build(clone: Path, tar_data: bytes, base: str, ticket: dict, gitl
     manifest = base_manifest(clone, base)
     entries = changes(manifest, read_tar(tar_data))
     check_entries(entries, ticket["allowed_paths"])
+    raw_secret_scan({e["path"]: e["data"] for e in entries})
     if info is not None:
         info["removed_tests"] = deleted_tests(entries)
     scan_secrets(clone, entries, gitleaks, config, empty_dir)

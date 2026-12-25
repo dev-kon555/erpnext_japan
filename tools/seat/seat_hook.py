@@ -19,9 +19,10 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-WORK = Path(os.environ.get("SEAT_WORK", "/Users/erpbot/work"))
-OUT = Path(os.environ.get("SEAT_OUT", "/Users/erpbot/seat-out"))
-CHECKS = Path(os.environ.get("SEAT_CHECKS", str(HERE / "checks.json")))
+# 場所は固定する（環境の変数から取らない。試験では書き替える）
+WORK = Path("/Users/erpbot/work")
+OUT = Path("/Users/erpbot/seat-out")
+CHECKS = HERE / "checks.json"
 SIMPLE = (["ls"], ["ls", "-la"], ["pwd"])
 
 
@@ -98,10 +99,10 @@ def main() -> int:
         data = json.loads(sys.stdin.read(1024 * 1024))
         kind = decide(data.get("tool_name"), data.get("tool_input") or {})
     except Deny as e:
-        print(str(e), file=sys.stderr)
+        print("SEAT-DENY: %s" % e, file=sys.stderr)
         return 2
-    except Exception as e:  # 確かめに失敗したら断る
-        print("確かめに失敗: %s" % type(e).__name__, file=sys.stderr)
+    except BaseException as e:  # 確かめに失敗したら断る（閉じた側に倒れる）
+        print("SEAT-DENY: 確かめに失敗: %s" % type(e).__name__, file=sys.stderr)
         return 2
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                              "permissionDecisionReason": kind}}, ensure_ascii=False))

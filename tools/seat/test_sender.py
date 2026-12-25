@@ -131,7 +131,7 @@ def test_secret_is_rejected(repo):
     files = base_files(repo)
     files["tools/kpi/conf.py"] = b'aws_secret = "AKIA' + b"Z" * 16 + b'"\nkey = "' + b"wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + b'EXAMPLEKEY"\n'
     files["tools/kpi/token.py"] = b'GITHUB = "ghp_' + b"a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8" + b'"\n'
-    with pytest.raises(sender.Rejected, match="gitleaks"):
+    with pytest.raises(sender.Rejected, match="gitleaks|認証の形"):
         build(repo, files)
 
 
@@ -250,5 +250,21 @@ def test_anthropic_key_rule(repo):
     files = base_files(repo)
     files["tools/kpi/leak.py"] = b'K = "sk-ant-api03-' + b"Q" * 40 + b'"\n'
     cfg = Path(__file__).with_name("gitleaks.toml")
-    with pytest.raises(sender.Rejected, match="gitleaks"):
+    with pytest.raises(sender.Rejected, match="gitleaks|認証の形"):
         sender.verify_and_build(repo["clone"], make_tar(files), repo["base"], TICKET, GITLEAKS, cfg, repo["empty"])
+
+
+@pytest.mark.parametrize("data", [b"x = 'sk-ant-api03-ABCDEFGHIJKL'", b"x = '" + b"LKJIHGFEDCBA30ipa-tna-ks" + b"'",
+                                  b"<svg>sk-ant-oat01-ABCDEFGHIJ</svg>"])
+def test_raw_secret_scan(data):
+    with pytest.raises(sender.Rejected, match="認証の形"):
+        sender.raw_secret_scan({"tools/kpi/x.svg": data})
+
+
+def test_neutralize_more():
+    t = sender.neutralize("Fixes https://github.com/o/r/issues/12 \u202e x\u200b")
+    assert "/issues/" not in t and "\u202e" not in t and "\u200b" not in t
+
+
+def test_glob_too_many_stars():
+    assert sender.glob_match("a/**/**/**/**/**/x", "a/b/x") is False

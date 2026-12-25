@@ -58,6 +58,8 @@ ERP_STOP = LOG_DIR / "STOP"
 RELAY_USER = "erprelay"
 
 DAILY_LIMIT = 6
+RUN_LIMIT = 60 * 60
+CHECK_LIMIT = 16 * 60
 DENY_STOP = 20
 POLL = 10
 PEEK_EVERY = 60
@@ -169,7 +171,7 @@ def verify_ticket(raw: bytes, tid: str, key: bytes, accepted: set, used: dict, c
     if not isinstance(ticket, dict) or ticket.get("id") != tid:
         raise Refused("伝票の番号が合わない")
     sig = ticket.get("sig")
-    if not isinstance(sig, str) or not hmac.compare_digest(sign(ticket, key), sig):
+    if not isinstance(sig, str) or not re.fullmatch(r"[0-9a-f]{64}", sig) or not hmac.compare_digest(sign(ticket, key), sig):
         raise Refused("印が合わない")
     if ticket.get("approval") != "self":
         raise Refused("approval が self ではない（owner の伝票は当面扱わない）")
@@ -181,8 +183,13 @@ def verify_ticket(raw: bytes, tid: str, key: bytes, accepted: set, used: dict, c
         raise Refused("期限切れ")
     if exp > t + timedelta(hours=24, minutes=5):
         raise Refused("期限が 24 時間より先")
-    if not isinstance(ticket.get("nonce"), str) or nonce_hash(ticket["nonce"]) in used.get("nonces", []):
+    if not isinstance(ticket.get("nonce"), str) or not re.fullmatch(r"[A-Za-z0-9]{16,64}", ticket["nonce"]):
+        raise Refused("nonce の形が違う")
+    if nonce_hash(ticket["nonce"]) in used.get("nonces", []):
         raise Refused("使い回しの nonce")
+    for k, limit in (("purpose", 4000), ("done_when", 2000)):
+        if not isinstance(ticket.get(k), str) or not ticket[k].strip() or len(ticket[k]) > limit:
+            raise Refused("%s の形が違う" % k)
     if not re.fullmatch(r"[0-9]{1,6}", str(ticket.get("unit", ""))):
         raise Refused("unit の形が違う")
     check_paths(ticket.get("allowed_paths"))
@@ -220,11 +227,19 @@ def set_state(tid: str, status: str, reason: str | None = None, pr: int | None =
 
 
 def save_reports(tid: str, res: dict) -> None:
+    """報告・心拍・質問を、形と大きさと秘密の形を確かめてから写す（写しは中継を通ってうみへ届く）。"""
     d = REPORTS / tid
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    sender = load_sender()
     for name in ("report.md", "heartbeat.json", "question.md"):
         v = res.get(name)
         if isinstance(v, str):
+            v = v[:20000]
+            try:
+                sender.raw_secret_scan({name: v.encode("utf-8")})
+                sender.text_secrets(v, sender_gitleaks(), GITLEAKS_CONFIG, EMPTY_DIR, SEAT_DIR)
+            except Exception:
+                v = "（秘密の形を含むか、確かめられないため写さない）"
             tmp = d / ("." + name + ".tmp")
             tmp.write_text(v[:20000], encoding="utf-8")
             os.chmod(tmp, 0o600)
@@ -232,10 +247,13 @@ def save_reports(tid: str, res: dict) -> None:
 
 
 def load_used() -> dict:
-    try:
-        return json.loads(USED.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    """使った nonce などの記録。無ければ空。壊れていたら止まる（空に戻すと伝票をもう一度扱ってしまう）。"""
+    if not USED.exists():
         return {"nonces": [], "done": [], "launches": []}
+    data = json.loads(USED.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), list) for k in ("nonces", "done", "launches")):
+        raise ValueError("used.json の形が違う")
+    return data
 
 
 # ---------------------------------------------------------------- 仲介と後片付け
@@ -291,19 +309,72 @@ def cleanup(mode: str) -> dict:
 
 
 def count_denials(line: bytes) -> int:
-    """stream-json の 1 行から、断られた道具の呼び出しを数える。"""
+    """stream-json の 1 行から、断られた道具の呼び出しを数える（hook の印 SEAT-DENY と、最後の permission_denials）。"""
     try:
         ev = json.loads(line)
     except ValueError:
         return 0
+    if not isinstance(ev, dict):
+        return 0
+    if ev.get("type") == "result" and isinstance(ev.get("permission_denials"), list):
+        return len(ev["permission_denials"])
     n = 0
-    msg = ev.get("message") if isinstance(ev, dict) else None
-    for c in (msg or {}).get("content", []) if isinstance(msg, dict) else []:
+    msg = ev.get("message")
+    for c in msg.get("content", []) if isinstance(msg, dict) and isinstance(msg.get("content"), list) else []:
         if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("is_error"):
             text = json.dumps(c.get("content"), ensure_ascii=False)
-            if any(w in text for w in ("denied", "not allowed", "blocked", "断")):
+            if "SEAT-DENY" in text or "denied" in text or "Permission" in text:
                 n += 1
     return n
+
+
+def stream_broker(header: dict, body: bytes, deadline: float, clock=time.monotonic, on_line=None, on_tick=None):
+    """仲介を流しながら、10 秒ごとに 2 つの STOP と時間を確かめる。
+
+    終わったら最後の結果の行を読み、見出しで渡した乱数（nonce）と合うことを確かめる
+    （Claude の出力に紛れた偽の結果の行を信じない）。(結果, 終わり方) を返す。
+    """
+    import secrets
+    nonce = secrets.token_hex(16)
+    p = broker({**header, "nonce": nonce}, body, popen=True)
+    tail, buf, last_poll, reason = b"", b"", 0.0, None
+    while True:
+        r, _, _ = select.select([p.stdout], [], [], 1.0)
+        if r:
+            chunk = os.read(p.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            tail = (tail + chunk)[-65536:]
+            buf += chunk
+            *lines, buf = buf.split(b"\n")
+            if on_line:
+                for line in lines:
+                    if on_line(line):
+                        reason = "denials"
+        t = clock()
+        if t - last_poll >= POLL:
+            last_poll = t
+            if stopped():
+                reason = "stop"
+            elif t >= deadline:
+                reason = "timeout"
+            elif on_tick:
+                reason = on_tick() or reason
+        if reason:
+            break
+        if p.poll() is not None and not r:
+            break
+    if reason:
+        cleanup("procs")
+    try:
+        p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        cleanup("procs")
+    res, _ = parse_broker_output(tail)
+    if res.get("nonce") != nonce:
+        res = {"ok": False, "error": "仲介の結果の行が無いか、合わない"}
+    return res, reason or ("done" if res.get("ok") and res.get("end", "done") == "done" else
+                           "broker:%s" % (res.get("end") or res.get("error") or "failed"))
 
 
 def run_claude(tid: str, ticket: dict, clock=time.monotonic) -> str:
@@ -346,47 +417,30 @@ def stop_keyproxy(proxy) -> None:
 
 
 def _run_claude(tid: str, ticket: dict, auth: dict, clock) -> str:
-    p = broker({"cmd": "run", "auth": auth}, popen=True)
-    denials, last_poll, last_peek, buf = 0, 0.0, clock(), b""
+    """仲介の run を流す。進行役の側でも 60 分・期限・STOP・断った数を確かめる（仲介だけに頼らない）。"""
     exp = parse(ticket["expires_at"])
-    reason = "done"
-    while True:
-        r, _, _ = select.select([p.stdout], [], [], 1.0)
-        if r:
-            chunk = os.read(p.stdout.fileno(), 65536)
-            if not chunk:
-                break
-            buf += chunk
-            *lines, buf = buf.split(b"\n")
-            for line in lines:
-                denials += count_denials(line)
-        t = clock()
-        if t - last_poll >= POLL:
-            last_poll = t
-            if stopped():
-                reason = "stop"
-            elif now() >= exp:
-                reason = "expired"
-            elif denials >= DENY_STOP:
-                reason = "denials"
-            if reason != "done":
-                break
-        if t - last_peek >= PEEK_EVERY:
-            last_peek = t
+    state = {"denials": 0, "last_peek": clock()}
+
+    def on_line(line):
+        state["denials"] += count_denials(line)
+        return state["denials"] >= DENY_STOP
+
+    def on_tick():
+        if now() >= exp:
+            return "expired"
+        if clock() - state["last_peek"] >= PEEK_EVERY:
+            state["last_peek"] = clock()
             res, _ = broker({"cmd": "peek"}, timeout=60)
             if res.get("ok"):
                 save_reports(tid, res)
                 state_from_peek(tid, res)
-        if p.poll() is not None and not r:
-            break
-    if reason != "done":
-        cleanup("procs")
-    try:
-        p.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        cleanup("procs")
-    log({"ticket": tid, "event": "run_end", "end": reason, "denials": denials})
-    return reason
+        return None
+
+    if stopped():
+        return "stop"
+    res, end = stream_broker({"cmd": "run", "auth": auth}, b"", clock() + RUN_LIMIT, clock, on_line, on_tick)
+    log({"ticket": tid, "event": "run_end", "end": end, "denials": state["denials"]})
+    return end
 
 
 def state_from_peek(tid: str, res: dict) -> None:
@@ -425,6 +479,8 @@ def process_ticket(tid: str, ticket: dict, used: dict) -> None:
     log({"ticket": tid, "event": "collected", "tar_sha256": tar_sha, "skipped": res.get("skipped")})
     if end != "done":
         raise Refused("Claude が途中で終わった（%s）" % end)
+    if res.get("skipped"):
+        raise Refused("集められないファイルがある（リンク・大きすぎる・使えない名前）: %s" % ", ".join(res["skipped"][:10]))
     if res.get("question.md"):
         set_state(tid, "質問あり", "question.md を見てほしい")
         return
@@ -437,7 +493,9 @@ def process_ticket(tid: str, ticket: dict, used: dict) -> None:
     for name in ticket["checks"]:
         if stopped():
             raise Refused("STOP")
-        r, _ = broker({"cmd": "check", "name": name}, timeout=20 * 60)
+        r, end = stream_broker({"cmd": "check", "name": name}, b"", time.monotonic() + CHECK_LIMIT)
+        if end in ("stop", "timeout"):
+            raise Refused("検査の途中で止めた（%s）" % end)
         results.append(r)
     cleanup("full")
     if hashlib.sha256(tar).hexdigest() != tar_sha:
@@ -448,12 +506,15 @@ def process_ticket(tid: str, ticket: dict, used: dict) -> None:
     if stopped():
         raise Refused("STOP")
     branch = sender.branch_name(ticket)
-    sender.push(CLONE, sha, branch)
     check_text = "\n".join("- %s：%s" % (r.get("name"), "合格" if r.get("ok") else "不合格（%s）" % r.get("returncode"))
                            for r in results)
     body = sender.pr_body((res.get("report.md") or "") + "\n\n### 検査（進行役が erpbot で実行）\n" + check_text, ticket, paths,
                           removed)
+    sender.raw_secret_scan({"body": body.encode("utf-8")})
     sender.text_secrets(body, sender_gitleaks(), GITLEAKS_CONFIG, EMPTY_DIR, CLONE.parent)
+    if stopped():
+        raise Refused("STOP")
+    sender.push(CLONE, sha, branch)
     if stopped():
         raise Refused("STOP")
     title = "作業単位 %s（実装席、伝票 %s）" % (ticket["unit"], tid)
@@ -496,7 +557,11 @@ def main() -> int:
     checks = json.loads(CHECKS.read_text(encoding="utf-8"))
     relay_uid = pwd.getpwnam(RELAY_USER).pw_uid
     accepted = accepted_hashes(RELAY_LOG, relay_uid)
-    used = load_used()
+    try:
+        used = load_used()
+    except (OSError, ValueError) as e:
+        log({"event": "used_broken", "reason": str(e)[:200]})
+        return 1
     try:
         names = sorted(p.name for p in SPOOL_TICKETS.iterdir() if p.suffix == ".json")
     except OSError:
@@ -513,7 +578,7 @@ def main() -> int:
         try:
             raw = read_spool(SPOOL_TICKETS / name, relay_uid)
             ticket = verify_ticket(raw, tid, key, accepted, used, checks, t)
-        except (Refused, OSError, ValueError) as e:
+        except (Refused, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             set_state(tid, "断った", str(e)[:300])
             log({"ticket": tid, "event": "refused", "reason": str(e)[:300]})
             write_json(USED, used)

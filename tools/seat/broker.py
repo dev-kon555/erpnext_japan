@@ -35,7 +35,7 @@ SETTINGS = INSTALL / "seat-settings.json"
 CHECKS = INSTALL / "checks.json"
 ENABLE = INSTALL / "ENABLE_SEAT"
 ROOT_STOP = Path(os.environ.get("SEAT_ROOT_STOP", "/private/var/erpnext-japan/STOP"))
-CLAUDE = os.environ.get("SEAT_CLAUDE", "/Users/erpbot/.local/bin/claude")
+CLAUDE = str(INSTALL / "claude" / "claude")  # root の持ち物の場所（erpbot の home は毎回作り直すので、そこには置かない）
 PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 HOME = Path(os.environ.get("SEAT_HOME") or pwd.getpwuid(os.getuid()).pw_dir)
@@ -253,7 +253,14 @@ SANDBOX_PROFILE = """(version 1)
 (deny file-write*)
 (allow file-write* (subpath "{work}") (subpath "{tmp}") (literal "/dev/null") (literal "/dev/tty")
   (regex #"^/dev/fd/"))
-(deny file-read* (literal "{token}"))
+(deny file-read* (subpath "{install}/keys"))
+(deny mach-lookup)
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.notification_center") (global-name "com.apple.system.logger")
+  (global-name "com.apple.logd"))
+(deny process-exec (literal "/bin/launchctl") (literal "/usr/bin/open") (literal "/usr/bin/osascript")
+  (literal "/usr/bin/pbcopy") (literal "/usr/bin/pbpaste") (literal "/usr/bin/sudo") (literal "/usr/bin/curl")
+  (literal "/usr/bin/ssh") (literal "/usr/bin/nc"))
 """
 
 
@@ -266,15 +273,27 @@ def cmd_check(header: dict, body: bytes) -> dict:
         raise Refused("STOP")
     tmp = HOME / "tmp"
     tmp.mkdir(mode=0o700, exist_ok=True)
-    profile = SANDBOX_PROFILE.format(work=WORK.resolve(), tmp=tmp.resolve(), token=TOKEN_FILE)
+    profile = SANDBOX_PROFILE.format(work=WORK.resolve(), tmp=tmp.resolve(), install=INSTALL)
     env = {"HOME": str(HOME), "PATH": PATH, "LANG": "ja_JP.UTF-8", "TMPDIR": str(tmp) + "/",
            "PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider"}  # 認証は入れない
-    try:
-        r = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, *checks[name]], cwd=str(WORK), env=env,
-                           capture_output=True, timeout=CHECK_LIMIT, start_new_session=True)
-        rc, out = r.returncode, (r.stdout + r.stderr)[-8000:].decode("utf-8", "replace")
-    except subprocess.TimeoutExpired:
-        rc, out = -1, "時間切れ"
+    import tempfile
+    with tempfile.TemporaryFile(dir=str(tmp)) as outf:
+        p = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", profile, *checks[name]], cwd=str(WORK), env=env,
+                             stdout=outf, stderr=subprocess.STDOUT, start_new_session=True)
+        deadline = time.monotonic() + CHECK_LIMIT
+        while p.poll() is None:  # root の STOP と時間を確かめながら待つ
+            if ROOT_STOP.exists() or time.monotonic() >= deadline:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                p.wait()
+                break
+            time.sleep(1)
+        rc = p.returncode if p.returncode is not None else -1
+        outf.seek(0, os.SEEK_END)
+        outf.seek(max(0, outf.tell() - 8000))
+        out = outf.read().decode("utf-8", "replace")
     return {"ok": rc == 0, "name": name, "returncode": rc, "tail": out}
 
 
@@ -314,7 +333,8 @@ def collect_tar(work: Path = WORK) -> tuple[bytes, list]:
                 if n > MAX_FILES or total > MAX_TAR:
                     raise Refused("作業のフォルダが大きすぎる")
                 ti = tarfile.TarInfo(rel)
-                ti.size, ti.mode, ti.mtime = len(data), 0o644, 0
+                exe = os.lstat(full).st_mode & 0o100
+                ti.size, ti.mode, ti.mtime = len(data), 0o755 if exe else 0o644, 0
                 tf.addfile(ti, io.BytesIO(data))
     return buf.getvalue(), skipped
 
@@ -360,6 +380,7 @@ def main() -> int:
                 raise Refused("root の持ち物ではない: %s" % p)
         os.umask(0o077)
         header, body = read_request(sys.stdin.buffer)
+        nonce = header.get("nonce") if isinstance(header.get("nonce"), str) else None
         cmd = header.get("cmd")
         if cmd == "prepare":
             res = cmd_prepare(header, body)
@@ -371,12 +392,14 @@ def main() -> int:
             res = cmd_peek(header, body)
         elif cmd == "collect":
             res, data = cmd_collect(header, body)
+            res["nonce"] = nonce
             out.write(b"\n" + json.dumps(res, ensure_ascii=False).encode("utf-8") + b"\n" + data)
             return 0
         else:
             raise Refused("知らない命令")
     except (Refused, OSError, ValueError, KeyError, tarfile.TarError) as e:
         res = {"ok": False, "error": str(e)[:500]}
+    res["nonce"] = locals().get("nonce")
     out.write(b"\n" + json.dumps(res, ensure_ascii=False).encode("utf-8") + b"\n")
     return 0 if res.get("ok") else 1
 
