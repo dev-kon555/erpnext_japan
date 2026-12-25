@@ -654,3 +654,14 @@ def test_http_exception_returns_500_and_logs(server, monkeypatch):
     status, _ = http_req(port, body=rpc("ping"))
     assert status == 500
     assert any(x.get("result") == "error" for x in log_lines(env))
+
+
+def test_submit_schema_consistent():
+    schema = relay.TOOLS["submit_ticket"]["inputSchema"]["properties"]["ticket"]
+    assert set(schema["required"]) <= set(schema["properties"])
+    assert set(schema["properties"]) == relay.TICKET_KEYS
+
+
+def test_ref_null_refused():
+    with pytest.raises(relay.Refused, match="省く"):
+        relay.validate_ticket(ticket(ref=None), NOW, set())

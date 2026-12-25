@@ -31,7 +31,8 @@
 | 伝票 | 形、期限（24 時間まで）、nonce の使い回し（`O_EXCL` の印と記録の両方）、変えてよい場所（禁止の場所と重なるもの、`.git`、最初の区切りの前の `*` を断る）、印 `sig` の形（確かめるのは見張り）。受けた伝票は変えずに受け箱へ置く。記録を書いてから受け箱へ置く |
 | 接続 | 許す接続元でなければ、スレッドを作る前に閉じる。同時に 8 本まで。1 本 15 秒で切る。例外のときも 500 を返して記録する |
 | 回数 | 1 つの接続元から 1 分に 30 回。伝票は 1 時間に 10 件 |
-| 記録 | 要求ごとに 1 行。ハッシュの鎖。合言葉そのものと伝票の本文は書かない。`get_status` が鎖の先頭のハッシュと行の数を返す（うみが前回の値と比べる） |
+| 記録 | `do_POST` に届いた要求と、接続の段階で断った接続元（1 分に 1 行まで）を記録する。ヘッダの段階で切れた接続（時間切れ、壊れた要求の行）は記録しない。ハッシュの鎖。合言葉そのものと伝票の本文は書かない。`sappnd` が付いていなければ中継は起動しない |
+| 外の錨 | `get_status` は、中継が数えた鎖の先頭（`relay_log`）と、erpdev の写しが数えた先頭（`relay_log_by_erpdev`、最大 1 分古い）を返す。うみは次を確かめる：erpdev の seq ≤ 中継の seq、同じ seq なら SHA も同じ、どちらも前回より減らない。両方とも中継を通って届くので、中継が乗っ取られれば偽れる（それでも伝票は印が無ければ見張りが断る） |
 
 ## 設置（オーナーが、管理者のアカウントの「ターミナル」で行う。承認の後）
 前提：この Mac が Tailscale につながっていること。ACL で、うみの VM からこの Mac の中継のポートへの 1 本だけを許すこと。Funnel・Serve・Tailscale SSH は使わないこと。
@@ -60,6 +61,10 @@ sudo sh ~/relay-install.sh enable
 | `sudo sh ~/relay-install.sh token-revoke instruct`（`read` も） | その合言葉を断る |
 | `sudo sh ~/relay-install.sh disable` | 中継を無効にし、プロセスを止める |
 | Tailscale の ACL から外す | 経路が無くなる |
+
+## 記録を直す（中継が起動しないとき）
+- 記録の鎖が合わない（容量不足で行が途中で切れたなど）、または `sappnd` が無いとき、中継は起動しない（止まる側）。
+- 直すのはオーナー（root）：`sudo chflags nosappnd /private/var/erpnext-japan/spool/relay.jsonl` → 退避（`sudo mv … relay.jsonl.broken-<日時>`）→ `sudo install -o erprelay -g erpspool -m 640 /dev/null …/relay.jsonl` → `sudo chflags sappnd …/relay.jsonl`。退避したものは消さずに、うみに伝える。
 
 ## テスト
 ```bash

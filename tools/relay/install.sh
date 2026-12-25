@@ -92,12 +92,16 @@ case "${1:-}" in
     if [ -e "$BASE/spool" ] || [ -L "$BASE/spool" ]; then
       check_real "$BASE/spool" Directory erprelay
     else
-      install -d -o erprelay -g erpspool -m 750 "$BASE/spool"
-      # 記録のファイルは root が作り、追記だけにする（外せるのは root だけ）。中の tickets・nonces は中継が作る
+      # root の持ち物のうちに記録のファイルを作り、追記だけにしてから、最後にフォルダを erprelay に渡す
+      install -d -o root -g wheel -m 700 "$BASE/spool"
       install -o erprelay -g erpspool -m 640 /dev/null "$BASE/spool/relay.jsonl"
       chflags -h sappnd "$BASE/spool/relay.jsonl"
+      chown erprelay:erpspool "$BASE/spool"
+      chmod 750 "$BASE/spool"
     fi
     check_real "$BASE/spool/relay.jsonl" "Regular File" erprelay
+    ls -lO "$BASE/spool/relay.jsonl" | grep -q sappnd \
+      || { echo "記録のファイルに sappnd が付いていない。README の「記録を直す」を見る" >&2; exit 1; }
     if [ -e "$BASE/view" ] || [ -L "$BASE/view" ]; then
       check_real "$BASE/view" Directory erpdev
     else

@@ -304,6 +304,8 @@ def validate_ticket(t, now: datetime, used_nonces: set) -> dict:
         raise Refused("approval は self か owner")
     if not isinstance(t["sig"], str) or not re.fullmatch(r"[0-9a-f]{64}", t["sig"]):
         raise Refused("sig は 64 桁の小文字の 16 進（HMAC-SHA256。確かめるのは見張り）")
+    if "ref" in t and t["ref"] is None:
+        raise Refused("ref が要らないときは項目ごと省く（印の計算が合わなくなるため）")
     ref = t.get("ref")
     if ref is not None and (not isinstance(ref, int) or isinstance(ref, bool) or not 1 <= ref <= 10**9):
         raise Refused("ref は Issue の番号（整数）")
@@ -577,6 +579,7 @@ TOOLS = {
                     "done_when": {"type": "string"}, "checks": {"type": "array", "items": {"type": "string"}},
                     "expires_at": {"type": "string"}, "nonce": {"type": "string"},
                     "approval": {"type": "string", "enum": ["self", "owner"]}, "ref": {"type": "integer"},
+                    "sig": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                 },
                 "required": sorted(REQUIRED_KEYS),
                 "additionalProperties": False,
@@ -615,11 +618,18 @@ class Relay:
         self.rate_logged: dict[str, float] = {}
         for d in (TICKETS, NONCES):
             d.mkdir(parents=True, exist_ok=True, mode=0o750)
+        for p in TICKETS.glob(".*.tmp"):  # 前に落ちたときの書きかけ
+            try:
+                p.unlink()
+            except OSError:
+                pass
 
     # 回数の上限
     def rate_ok(self, source: str) -> bool:
         with self.lock:
             now = self.monotonic()
+            if len(self.req_times) > 256:  # 接続元ごとの記録を増やし続けない
+                self.req_times = {k: v for k, v in self.req_times.items() if v and now - v[-1] <= 60}
             q = self.req_times.setdefault(source, deque())
             while q and now - q[0] > 60:
                 q.popleft()
@@ -651,8 +661,15 @@ class Relay:
             accepted = {"ticket_id": tid, "nonce_sha256": nonce_hash(ticket["nonce"]),
                         "ticket_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest()}
             # 記録を書いてから受け箱に置く（記録の無い伝票を残さない。見張りは ticket_sha256 が合うものだけを扱う）
-            self.log.append({"at": stamp(), "status": 200, **pending_rec, "result": "accepted", **accepted})
-            os.replace(tmp, dst)
+            try:
+                self.log.append({"at": stamp(), "status": 200, **pending_rec, "result": "accepted", **accepted})
+                os.replace(tmp, dst)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
             self.ticket_times.append(self.monotonic())
             return json.dumps({"ticket_id": tid, "status": "待ち",
                                "note": "受け箱に置いた。見張りが確かめてから扱う。"}, ensure_ascii=False)
@@ -751,6 +768,8 @@ class Relay:
         """断った要求の記録を、接続元ごとに 1 分に 1 行までにする（記録を溢れさせない）。"""
         with self.lock:
             now = self.monotonic()
+            if len(self.rate_logged) > 256:
+                self.rate_logged = {k: v for k, v in self.rate_logged.items() if now - v < 60}
             if now - self.rate_logged.get(source, -1e9) >= 60:
                 self.rate_logged[source] = now
                 return True
@@ -839,7 +858,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(status, payload)
 
     def do_GET(self):
-        self.refuse(405, "GET は受けない")
+        try:
+            self.refuse(405, "GET は受けない")
+        except Exception:
+            try:
+                self.send_json(500, None)
+            except OSError:
+                pass
 
     do_PUT = do_DELETE = do_PATCH = do_GET
 
@@ -865,6 +890,13 @@ class GuardedServer(ThreadingHTTPServer):
         if not self.slots.acquire(blocking=False):
             return False
         return True
+
+    def process_request(self, request, client_address):
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()  # スレッドを作れなかったときも枠を戻す
+            raise
 
     def process_request_thread(self, request, client_address):
         timer = threading.Timer(REQUEST_DEADLINE, _force_close, args=(request,))
@@ -926,6 +958,9 @@ def serve() -> int:
         st = SPOOL.lstat()
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & stat.S_IWOTH:
             raise ValueError("受け箱のフォルダの持ち主・権限が違う")
+        lst = RELAY_LOG.lstat()  # 記録は root が作って sappnd を付けたもの（中継は作らない）
+        if not stat.S_ISREG(lst.st_mode) or not lst.st_flags & stat.SF_APPEND:
+            raise ValueError("記録のファイルに sappnd が付いていない")
         config = load_config()
         log = ChainLog(RELAY_LOG)
     except (OSError, ValueError, KeyError) as e:
