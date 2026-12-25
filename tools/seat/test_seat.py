@@ -295,8 +295,12 @@ def test_build_argv_and_env(monkeypatch):
 
 
 def test_auth_env():
-    assert broker.auth_env({"kind": "api_key", "value": "sk-ant-x"}) == {"ANTHROPIC_API_KEY": "sk-ant-x"}
-    for bad in (None, {"kind": "other", "value": "x"}, {"kind": "api_key", "value": ""}, "sk-ant-x"):
+    tok = "A" * 43
+    assert broker.auth_env({"base_url": "http://127.0.0.1:50123", "token": tok}) == \
+        {"ANTHROPIC_BASE_URL": "http://127.0.0.1:50123", "ANTHROPIC_API_KEY": tok}
+    for bad in (None, {"base_url": "https://api.anthropic.com", "token": tok},
+                {"base_url": "http://127.0.0.1:50123", "token": "sk-ant-short"},
+                {"base_url": "http://10.0.0.1:1", "token": tok}, {"kind": "api_key", "value": "sk-ant-x"}):
         with pytest.raises(broker.Refused):
             broker.auth_env(bad)
 
@@ -338,7 +342,7 @@ def test_check_env_has_no_credentials(monkeypatch, tmp_path):
     res = broker.cmd_check({"name": "pytest-kpi"}, b"")
     assert res["ok"] and seen["argv"][0] == "/usr/bin/sandbox-exec"
     assert "sk-ant-leak" not in json.dumps(seen["env"]) and "(deny network*)" in seen["argv"][2]
-    assert "claude-token.json" in seen["argv"][2]
+    assert "claude-token.json" in seen["argv"][2] and "keys" in seen["argv"][2]
     with pytest.raises(broker.Refused):
         broker.cmd_check({"name": "unknown"}, b"")
 

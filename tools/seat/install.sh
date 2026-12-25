@@ -14,7 +14,7 @@ export LC_ALL=C
 
 D="/Library/Application Support/erpnext-japan/seat"
 PLIST="local.erpnext-japan.seat.plist"
-FILES="seat.py sender.py broker.py cleanup.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini $PLIST"
+FILES="seat.py sender.py broker.py cleanup.py keyproxy.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini $PLIST"
 PY="/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9"
 SUDOERS="/etc/sudoers.d/erpnext-japan-seat"
 
@@ -120,10 +120,11 @@ case "${1:-}" in
     stty echo 2>/dev/null || true
     case "$KEY" in sk-ant-*) ;; *) echo "API キーの形ではない" >&2; exit 1 ;; esac
     umask 077
-    KEY="$KEY" /usr/bin/python3 -I -c 'import json,os,sys; json.dump({"kind": "api_key", "value": os.environ["KEY"]}, open(sys.argv[1], "w"))' "$D/claude-token.json.tmp"
-    chown root:erpseat "$D/claude-token.json.tmp"  # erpbot は読めない。進行役（erpdev）が読んで仲介に渡す
-    chmod 640 "$D/claude-token.json.tmp"
-    mv "$D/claude-token.json.tmp" "$D/claude-token.json"
+    install -d -o root -g erpseat -m 750 "$D/keys"  # erpbot は名前でも届かない（ハードリンクも作れない）
+    KEY="$KEY" /usr/bin/python3 -I -c 'import json,os,sys; json.dump({"kind": "api_key", "value": os.environ["KEY"]}, open(sys.argv[1], "w"))' "$D/keys/claude-token.json.tmp"
+    chown root:erpseat "$D/keys/claude-token.json.tmp"  # 鍵の中継（erpdev が動かす）だけが使う
+    chmod 640 "$D/keys/claude-token.json.tmp"
+    mv "$D/keys/claude-token.json.tmp" "$D/keys/claude-token.json"
     echo "置いた（root:erpseat 640）。"
     exit 0 ;;
   venv)
@@ -140,7 +141,7 @@ case "${1:-}" in
     exit 0 ;;
   enable)
     need_installed
-    for f in ticket-key claude-token.json; do
+    for f in ticket-key keys/claude-token.json; do
       [ -f "$D/$f" ] || { echo "先に ${f} を用意してください" >&2; exit 1; }
     done
     [ -f "$SUDOERS" ] || { echo "先に accounts を実行してください" >&2; exit 1; }
@@ -230,16 +231,16 @@ install -d -o root -g wheel -m 755 "$P"
 NEW="$P/seat.new"
 rm -rf "$NEW"
 install -d -o root -g wheel -m 755 "$NEW"
-for f in seat.py sender.py broker.py cleanup.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini requirements-dev.lock; do
+for f in seat.py sender.py broker.py cleanup.py keyproxy.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini requirements-dev.lock; do
   install -o root -g wheel -m 644 "$TMP/$f" "$NEW/$f"
 done
 # 引き継ぐもの（鍵、認証、venv、雛形、有効化の印）
-for keep in ticket-key claude-token.json ENABLE_SEAT; do
+for keep in ticket-key ENABLE_SEAT; do
   if [ -f "$D/$keep" ]; then
     cp -p "$D/$keep" "$NEW/$keep"
   fi
 done
-for keepd in venv home-template empty; do
+for keepd in venv home-template empty keys; do
   if [ -d "$D/$keepd" ]; then
     cp -Rp "$D/$keepd" "$NEW/$keepd"
   fi

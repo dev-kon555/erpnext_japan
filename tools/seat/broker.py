@@ -30,7 +30,7 @@ from pathlib import Path
 
 EXPECTED_USER = "erpbot"
 INSTALL = Path(os.environ.get("SEAT_INSTALL", "/Library/Application Support/erpnext-japan/seat"))
-TOKEN_FILE = INSTALL / "claude-token.json"   # root:erpseat 640（erpbot は読めない。進行役が run で渡す）
+TOKEN_FILE = INSTALL / "keys" / "claude-token.json"  # root:erpseat 640。erpbot は読めない（本物のキーは鍵の中継だけが使う）
 SETTINGS = INSTALL / "seat-settings.json"
 CHECKS = INSTALL / "checks.json"
 ENABLE = INSTALL / "ENABLE_SEAT"
@@ -143,17 +143,15 @@ def load_checks(path: Path | None = None) -> dict:
 
 
 def auth_env(data) -> dict:
-    """進行役が渡した {"kind": "api_key", "value": "..."} を、Claude に渡す環境の変数にする。"""
+    """進行役が渡した鍵の中継の場所と 1 回だけの合言葉を、Claude に渡す環境の変数にする（本物のキーではない）。"""
     if not isinstance(data, dict):
         raise Refused("認証が渡されていない")
-    kind, value = data.get("kind"), data.get("value")
-    if not isinstance(value, str) or not value or len(value) > 500:
-        raise Refused("認証の形が違う")
-    if kind == "oauth":
-        return {"CLAUDE_CODE_OAUTH_TOKEN": value}
-    if kind == "api_key":
-        return {"ANTHROPIC_API_KEY": value}
-    raise Refused("認証の種類が違う")
+    base, token = data.get("base_url"), data.get("token")
+    if not isinstance(base, str) or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{2,5}", base):
+        raise Refused("鍵の中継の場所の形が違う")
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+        raise Refused("合言葉の形が違う")
+    return {"ANTHROPIC_BASE_URL": base, "ANTHROPIC_API_KEY": token}
 
 
 def build_env(auth: dict, checks_file: Path = CHECKS) -> dict:

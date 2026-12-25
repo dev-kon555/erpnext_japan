@@ -33,7 +33,8 @@ HERE = Path(__file__).resolve().parent
 INSTALL = Path(os.environ.get("SEAT_INSTALL", "/Library/Application Support/erpnext-japan/seat"))
 ENABLE = INSTALL / "ENABLE_SEAT"
 KEY_FILE = INSTALL / "ticket-key"          # root:erpseat 640
-TOKEN_FILE = INSTALL / "claude-token.json" # root:erpseat 640（erpbot は読めない）
+TOKEN_FILE = INSTALL / "keys" / "claude-token.json"  # root:erpseat 640（root:erpseat 750 のフォルダの中）
+KEYPROXY = INSTALL / "keyproxy.py"
 CHECKS = INSTALL / "checks.json"
 GITLEAKS_CONFIG = INSTALL / "gitleaks.toml"
 EMPTY_DIR = INSTALL / "empty"
@@ -308,7 +309,35 @@ def count_denials(line: bytes) -> int:
 
 def run_claude(tid: str, ticket: dict, clock=time.monotonic) -> str:
     """仲介の run を流し、STOP・期限・断った数・心拍を確かめる。終わり方を返す。"""
-    auth = json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
+    proxy, auth = start_keyproxy()
+    try:
+        return _run_claude(tid, ticket, auth, clock)
+    finally:
+        proxy.terminate()
+        try:
+            proxy.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proxy.kill()
+
+
+def start_keyproxy():
+    """鍵の中継を起こし、(プロセス, 仲介に渡す {base_url, token}) を返す。本物のキーは標準入力で渡す。"""
+    import secrets
+    key = json.loads(TOKEN_FILE.read_text(encoding="utf-8")).get("value", "")
+    token = secrets.token_urlsafe(32)
+    p = subprocess.Popen(["/usr/bin/python3", "-I", str(KEYPROXY)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL)
+    p.stdin.write((json.dumps({"key": key, "token": token}) + "\n").encode())
+    p.stdin.close()
+    del key
+    port = p.stdout.readline().decode().strip()
+    if not port.isdigit() or port == "0":
+        p.kill()
+        raise Refused("鍵の中継を起こせない")
+    return p, {"base_url": "http://127.0.0.1:%s" % port, "token": token}
+
+
+def _run_claude(tid: str, ticket: dict, auth: dict, clock) -> str:
     p = broker({"cmd": "run", "auth": auth}, popen=True)
     denials, last_poll, last_peek, buf = 0, 0.0, clock(), b""
     exp = parse(ticket["expires_at"])
@@ -445,7 +474,7 @@ def main() -> int:
         return 0
     if stopped() or not (ENABLE.exists() and root_owned(ENABLE)):
         return 0
-    for p in (Path(__file__).resolve(), HERE / "sender.py", BROKER, CLEANUP, CHECKS, GITLEAKS_CONFIG):
+    for p in (Path(__file__).resolve(), HERE / "sender.py", BROKER, CLEANUP, KEYPROXY, CHECKS, GITLEAKS_CONFIG):
         if not root_owned(p):
             print("root の持ち物ではない: %s" % p, file=sys.stderr)
             return 1

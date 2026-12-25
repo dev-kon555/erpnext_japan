@@ -82,13 +82,24 @@ def remove(path: Path) -> None:
 
 
 def rebuild_home(home: Path, uid: int, gid: int, template: Path = TEMPLATE) -> None:
-    """home の中身を消し、雛形を写して erpbot の持ち物にする（lchown）。"""
+    """古い home を root だけが入れる場所へ退かし、新しい home を一から作って雛形を写す。
+
+    今あるパスに書かないので、erpbot が置いたハードリンクを通して root のファイルを書き換えることが無い。
+    退かした古い home の中は、持ち主を問わず、リンクをたどらずに消す（リンクを外すだけで元のファイルは傷まない）。
+    """
+    import tempfile
     st = home.lstat()
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
         raise Refused("erpbot の home が本物のフォルダではない")
-    clear_flags(home)
-    for p in list(home.iterdir()):
-        remove(p)
+    hold = Path(tempfile.mkdtemp(prefix=".erpbot-old-", dir=str(home.parent)))  # root:… 700（試験では自分）
+    os.chmod(hold, 0o700)
+    os.rename(home, hold / "home")
+    try:
+        os.mkdir(home, 0o700)  # 既にあれば失敗する（erpbot のプロセスは終わらせてある）
+    except FileExistsError:
+        raise Refused("home を作り直せない（同じ名前のものがある）")
+    clear_flags(hold)
+    shutil.rmtree(hold)
     if template.is_dir():
         for p in template.iterdir():
             dst = home / p.name
@@ -101,6 +112,7 @@ def rebuild_home(home: Path, uid: int, gid: int, template: Path = TEMPLATE) -> N
     for root, dirs, files in os.walk(home, followlinks=False):
         for n in dirs + files:
             os.lchown(os.path.join(root, n), uid, gid)
+    os.lchown(home, uid, gid)
     os.chmod(home, 0o700)
 
 

@@ -47,6 +47,8 @@ FORBIDDEN_PREFIXES = (
     ".gitleaks.toml",
     ".gitmodules",
     "mcp-server/requirements",
+    "pytest/",
+    "_pytest/",
     "tools/issue-watcher/",
     "tools/relay/",
     "tools/seat/",
@@ -57,7 +59,7 @@ FORBIDDEN_PREFIXES = (
 )
 # どの深さでも禁止の名前
 FORBIDDEN_NAMES = ("claude.md", ".gitattributes", ".gitleaksignore", "conftest.py", "pytest.ini", "setup.cfg",
-                   "tox.ini", "pyproject.toml", ".coveragerc", "codeowners")
+                   "tox.ini", "pyproject.toml", ".coveragerc", "codeowners", "sitecustomize.py", "usercustomize.py")
 # 税ロジックに関わる場所（含めば PR に「税ロジック：別系統レビュー待ち」と書く。広めに当てる）
 TAX_HINTS = ("tax", "erpnext_japan/accounting/", "erpnext_japan/printing.py", "tests/reference/")
 
@@ -95,7 +97,8 @@ def forbidden(path: str) -> bool:
     low = path.lower()
     if any(low == f.rstrip("/") or low.startswith(f) for f in FORBIDDEN_PREFIXES):
         return True
-    return low.rsplit("/", 1)[-1] in FORBIDDEN_NAMES
+    name = low.rsplit("/", 1)[-1]
+    return name in FORBIDDEN_NAMES or name.endswith(".pth")
 
 
 def is_tax(paths) -> bool:
