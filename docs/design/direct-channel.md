@@ -1,12 +1,12 @@
 # うみと erpdev の直接の経路と、見張りの実装席（設計）
 
-- 状態：**設計（改訂 3 版）。設置していない**。作業単位 20、Issue #19。
+- 状態：**設計（改訂 4 版）。設置していない**。作業単位 20、Issue #19。
   - 中継の実装は PR #49。実装席の実装は PR 2（作成中）。
   - 根拠：
     - うみの指示（2026-12-24 20:33 UTC）と回答（20:40 UTC、2026-12-25 12:01 UTC）。判断 4 点はすべて (a)。
     - オーナーが 2026-12-25 に承認した（うみ経由）。
     - 2026-12-25 にオーナーが erpdev の画面で「最新の指示を読んで実装して」と指示した。
-  - 別の席の検査を 2 回受け、その指摘を反映した（§11）。
+  - 別の席の検査を 3 回受け、その指摘を反映した（§11）。PR #49 は改訂 3・4 版に合わせて直した（`sig` を受ける、写しの古さの上限 5 分、禁止の場所）。
 - **目的**：オーナーが Claude を起こさなくても、うみと Claude が直接相談し、決め、実装し、結果だけをオーナーへ報告できるようにする。
 - **PR の分け方**：PR 1 は中継、PR 2 は見張りの実装席。どちらも別の席の検査を受け、自動マージしない。
 - **オーナーの承認が要る操作**
@@ -19,9 +19,9 @@
 
    | 利用者 | 動かすもの | 持つもの | 持たないもの |
    |---|---|---|---|
-   | `erpdev`（今のもの） | 見張り、実装席の進行役、送信係、写しの書き出し | GitHub の鍵、記録、伝票の印を確かめる鍵 | ネットワークの待ち受け |
+   | `erpdev`（今のもの） | 見張り、実装席の進行役、送信係、写しの書き出し | GitHub の鍵、記録、伝票の印を確かめる鍵（グループ `erpseat` で読む） | ネットワークの待ち受け |
    | `erprelay`（新しく作る） | 中継（tailnet で待ち受ける） | 受け箱に書く権限 | 鍵、erpdev の home |
-   | `erpbot`（新しく作る） | 実装席の Claude | Claude の認証（root の持ち物のファイルで、読むだけ） | GitHub の鍵、erpdev の home、git の履歴、ネットワーク（Anthropic の API のほか） |
+   | `erpbot`（新しく作る） | 実装席の Claude | Claude の認証（利用の上限を付けた専用の API キー。root の持ち物のファイルを仲介が読んで Claude にだけ渡す） | GitHub の鍵、erpdev の home、git の履歴、ネットワーク（Anthropic の API のほか） |
 
    - 新しい 2 つは、どちらも専用の主グループを持ち、`staff` に入れず、admin でもない。
    - erpdev の home は `chmod 700` にする。home の外にある、erpdev の全員が読めるファイルも閉じる（§2 の 8）。
@@ -29,7 +29,7 @@
    - うみの道具は、状態を読むものと、作業伝票を受け箱に置くものだけ。
    - 何も実行しない。
 3. **伝票の印**
-   - うみは伝票に HMAC-SHA256 の印を付ける。印の鍵は合言葉とは別のもので、erpdev は root の持ち物のファイルで読む。erprelay は読めない。
+   - うみは伝票に HMAC-SHA256 の印を付ける。印の鍵は合言葉とは別のもので、root の持ち物のファイル（root:erpseat 640。`erpseat` のグループには erpdev だけを入れる）にある。erprelay と erpbot は読めない。
    - 見張りが印を確かめる。中継が乗っ取られても、伝票は偽れない。
 4. **実装席では、git の履歴を erpbot に渡さない。**
    - 進行役（erpdev）が、自分の複製の main から作業ツリーのファイルを tar で作る。root の持ち物の仲介が erpbot として受け取り、空にした作業のフォルダに展開する（`.git` は無い）。
@@ -66,12 +66,13 @@
 | 2 | この Mac はオーナーの tailnet に入っていて、ACL はオーナーが管理する | この Mac には今、Tailscale のアドレスが無い。`tailscale` の命令は admin しか使えない | オーナーがつなぐ |
 | 3 | 待ち受け先を Tailscale の utun のアドレスだけにできる | 2 の後に確かめる | 中継は起動しない |
 | 4 | WhoIs を erprelay から使える | 使えない見込み | 固定のアドレスの一覧＋ACL＋合言葉で確かめる |
-| 5 | erpbot の Claude を、root の持ち物のファイルに置いた認証で動かせる（`claude setup-token` の token、または利用の上限を付けた専用の API キー） | 確かめていない | 実装席は有効にしない |
+| 5 | erpbot の Claude を、Console の専用の workspace の、利用の上限を付けた API キーで動かせる（`setup-token` の token は上限を付けられないので使わない）。`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` で、Bash の子に認証が渡らない | 確かめていない | 実装席は有効にしない |
 | 6 | pf の `user erpbot` の規則で、erpbot の通信を Anthropic が公表している API のアドレスの範囲の 443 だけに絞れる（127.0.0.1、LAN、tailnet にも届かない）。再起動の後も効く | 確かめていない。DNS（mDNSResponder を通る）と ICMP は user の規則では止まらない（§9） | 実装席は有効にしない |
 | 7 | erpdev の home を 700 にしても、今の仕組み（colima、見張り）が動く | 確かめていない | 必要な場所だけ、別の場所へ移す |
-| 8 | home の外にある、erpdev の全員が読めるもの（例：`/private/tmp/claude-502/…`、`/Users/Shared/erpdev-outbox`、`/Users/Shared/erpdev-inbox` の中身）を閉じられる | 全員が読めるものがあると分かっている | 閉じるまで実装席は有効にしない |
+| 8 | home の外にある、erpdev の全員が読めるもの（例：`/Users/Shared/erpdev-outbox`、`/Users/Shared/erpdev-inbox` の中身）を閉じられる | 全員が読めるものがあると分かっている（`/private/tmp/claude-502` は 700 で閉じている） | 閉じるまで実装席は有効にしない |
 | 9 | 進行役（erpdev の LaunchAgent）から sudo で起こした erpbot のプロセスが、erpdev のログインの場のサービス（クリップボードなど）に届かない | 確かめていない | 仲介を root の LaunchDaemon（`UserName erpbot`）にし、受け箱を通して起こす形に変える |
 | 10 | GitHub の main の保護で、erpdev の鍵でも main へ直接 push できない | 確かめていない（今は gitleaks の検査だけが必須） | オーナーが保護を足す（最後の砦。§9） |
+| 11 | root の後片付け（`cleanup.py`）の `launchctl bootout user/<uid>` が、erpbot の利用者の領域に対して通る | 確かめていない | 前提 9 と同じく、LaunchDaemon の形に変える（sudoers も変わる） |
 
 ## 3. PR 1：中継
 
@@ -173,8 +174,14 @@
 | `nonce` | 一度だけ使える番号 | 16〜64 文字の英数。見張りの記録で使い回しを断る |
 | `approval` | 承認の区分 | `self` だけを扱う。`owner`（オーナーの承認が要る作業）は、オーナーの承認を記録する仕組みができるまで断る |
 | `ref` | 掲示板の関係する Issue の番号（任意） | 整数 |
-| `sig` | 印：HMAC-SHA256。`sig` を除いた伝票を、キーの順にそろえた JSON にして、印の鍵で計算する | 見張りが、root の持ち物の鍵のファイル（root:erpdev 640）で確かめる。合わなければ断る |
+| `sig` | 印：HMAC-SHA256 の 16 進（小文字 64 桁）。計算の形は下 | 見張りが、root の持ち物の鍵のファイル（root:erpseat 640）で確かめる。合わなければ断る |
 
+- **印の計算の形**（うみと見張りで同じにする）：
+  - 対象は、伝票から `sig` を除いた項目（`ref` が無いときは項目ごと無い）。
+  - Python の `json.dumps(項目, sort_keys=True, separators=(",", ":"), ensure_ascii=True)` の UTF-8 のバイト列を作る。Unicode の正規化はしない。
+  - そのバイト列に、鍵で `hmac.new(鍵, バイト列, "sha256").hexdigest()` を計算する。
+  - 中継は、受けた項目を変えずに受け箱へ置く（番号 `id` と `submitted_at` を足すだけ）。見張りは、その 2 つと `sig` を除いて計算し直す。
+  - 見張りが扱うのは、中継の記録の `ticket_sha256` が合う伝票だけ。
 - 伝票の番号は、中継が振る `T<UTC の日時>-<16 進 6 桁>`。ブランチの名前は `auto/u<unit>-<番号>`。
 - 印の鍵は、オーナーが設置のときに作り、うみの VM の秘密の置き場所にも入れる（合言葉と同じ扱い。以前の掲示板の印は、うみに置き場所が無いため取り下げた。今は合言葉のための置き場所がある）。
 - 掲示板の指示（`## 指示`）は、今までどおり段階 1 で扱う。実装席は伝票でだけ起こす。
@@ -194,10 +201,10 @@
 | main への送信、強制の送信、自分でのマージ | 送信係は `auto/` のブランチへ作ったコミットを送るだけ（`--force` なし）。マージの機能は無い。erpbot は鍵を持たない |
 | 設置・有効化、管理者の権限 | erpbot は admin ではなく、sudoers に erpbot の行は無い |
 | ACL・合言葉・認証の変更 | root の持ち物か、オーナーの管理画面 |
-| 秘密の情報を読む | erpdev の home は 700。home の外の erpdev のものも閉じる（前提 8）。erpbot は staff に入らない。erpdev は erpbot の場所のパスを開かない |
+| 秘密の情報を読む | erpdev の home は 700。home の外の erpdev のものも閉じる（前提 8）。erpbot は staff に入らない。erpdev は erpbot の場所のパスを開かない。erpbot が持つ唯一の秘密（Claude の認証）は、Bash の子とテストのコードから読めない（`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`、`check` は認証を除いた環境と `sandbox-exec` の規則で認証のファイルの読み取りを拒否） |
 | 作業場所の外の削除 | erpbot が書けるのは自分の home と、全員が書ける場所だけ。erpdev の道具は、予測できる名前の一時ファイルをそこに作らない |
 | 公開、購入、外部送信 | 送信係が送るのは、この公開リポジトリの `auto/` のブランチ、PR、決まった Issue へのコメントだけ。erpbot の通信は pf で Anthropic の API の範囲だけ。道具は `Read,Grep,Glob,Edit,Write,Bash` だけで、WebFetch・WebSearch・NotebookEdit は拒否する |
-| 起動をまたいで残る | 仲介が、起こす前と後に次を行う。① erpbot の全プロセスを終わらせ、`pgrep -U erpbot` が空になるまで繰り返す ② erpbot の home を root の持ち物の雛形から作り直す（`~/.claude`、シェルの設定、`~/.gitconfig`、Python の user site、`~/Library/LaunchAgents` を含む） ③ root が `launchctl bootout user/<erpbot の uid>` を行う。cron.deny と at.deny に erpbot を入れる（root が `/usr/lib/cron/tabs/erpbot` が無いことを確かめる） |
+| 起動をまたいで残る | root の後片付け（`cleanup.py`、§5.1）が、起こす前と後に次を行う。① erpbot の全プロセスを終わらせ、`pgrep -U erpbot` が空になるまで繰り返す ② `launchctl bootout user/<erpbot の uid>` ③ erpbot の home を root の持ち物の雛形から作り直す（`~/.claude`、シェルの設定、`~/.gitconfig`、Python の user site、`~/Library/LaunchAgents` を含む。`chflags` の印も外す） ④ `/private/tmp`、`/private/var/tmp`、`/Users/Shared`、erpbot の `/var/folders/…` の erpbot の持ち物を、リンクをたどらずに消す ⑤ `/usr/lib/cron/tabs/erpbot` が無いことを確かめる。cron.deny と at.deny に erpbot を入れる。erpbot の home にはディスクの上限を設けられないので、進行役が使った量を確かめ、上限（1 GB）を超えたら止める |
 | セキュリティの規則や CI を弱める変更 | 送信係が、禁止の場所（下）への変更を断る |
 | 範囲外の変更 | 送信係が、変えたファイルがすべて `allowed_paths` に入ることを確かめる |
 | 秘密の情報を送る | 送信係の gitleaks（下） |
@@ -225,18 +232,22 @@
 
 **送信係の確かめ**（§5.2）
 - tar の中身は、普通のファイルだけを受ける（シンボリックリンク、ハードリンク、デバイスは断る）。パスは ASCII で、部品に `.git`・`.`・`..`・空が無いこと。
+- 検査の生成物（`__pycache__/`、`*.pyc`、`.pytest_cache/`）の新しいファイルは捨てる。検査の環境でも `PYTHONDONTWRITEBYTECODE=1` と `-p no:cacheprovider` で作らせない。
+- 名前の禁止（`**/CLAUDE.md` など）は、伝票ではなく、送信係と hook がファイル 1 つずつで必ず断る（伝票の `allowed_paths` が `**` を含んでもよい）。
 - 変わったファイル（基点の tree と blob の SHA で比べる）と、消えたファイル（基点にあって tar に無いもの）を、すべて `allowed_paths` と禁止の場所で確かめる。
 - 実行の権限：基点のファイルの権限を引き継ぐ。新しいファイルは 100644。tar の権限は使わない。
 - 上限：変えるファイルは 200 まで。1 つ 1 MB まで。tar 全体で 20 MB まで。
 - **gitleaks**
   - 送信係が、root の持ち物の設定で、変えたファイルの中身を確かめる（`--config`、空の ignore のパス、`--ignore-gitleaks-allow`、`--max-decode-depth 2`）。
   - 中身に `gitleaks:allow` があれば断る。
+  - Anthropic の認証の形（`sk-ant-`）を見つける自前の規則を、root の持ち物の設定に足す。
   - PR とコメントの本文も同じように確かめる。
 
 ### 4.4 決まった検査
 - 検査は、root の持ち物の一覧に、名前と命令の組で持つ（例：`pytest-kpi` → `python3 -m pytest -q tools/kpi`）。伝票は名前だけを書く。
 - 実装席の Claude は、一覧の命令をそのとおりにだけ実行できる（hook）。
-- 進行役は、送る前に、仲介を通して同じ検査を erpbot として動かし、結果を報告に付ける。
+- 進行役は、送る前に、集めた tar をもう一度新しい作業のフォルダに置き、仲介の `check` で検査を erpbot として動かし、結果を報告に付ける（§5.2 の順番）。送るのは集めた tar で、検査の後の作業のフォルダではない。
+- `check` は `sandbox-exec` の規則で動かす：ネットワーク無し、書き込みは作業のフォルダと erpbot の一時の場所だけ、認証のファイルの読み取りを拒否。環境に認証を入れない。時間の上限は 15 分で、2 つの STOP を確かめる。
 - ERPNext の実機の試験（colima）は、実装席では使わない（うみの判断 3）。
 
 ### 4.5 進捗・心拍・質問
@@ -259,9 +270,9 @@
 - sudoers（root が `/etc/sudoers.d/erpnext-japan-seat` に置き、`visudo -c` で確かめる）：
   ```
   erpdev ALL=(erpbot) NOPASSWD: /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9 -I /Library/Application\ Support/erpnext-japan/seat/broker.py
-  erpdev ALL=(erpbot) NOPASSWD: /bin/kill -9 -1
-  erpdev ALL=(root) NOPASSWD: /bin/launchctl bootout user/<erpbot の uid>
+  erpdev ALL=(root) NOPASSWD: /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9 -I /Library/Application\ Support/erpnext-japan/seat/cleanup.py
   ```
+  - 2 行目の後片付け（`cleanup.py`、root の持ち物、引数なし）は、root として §4.3 の「起動をまたいで残る」の ①〜⑤ を行う。止めるときも同じものを使う。
   - Python は xcrun の仲立ち（`/usr/bin/python3`）ではなく、実体のパスを使う。`-I` で、利用者ごとの site と `PYTHON*` の環境の変数を読まない。
   - `-H` は使わない。子のプロセスの環境は、仲介が決めた値だけで渡す。
   - 命令は標準入力の JSON で渡す。
@@ -269,12 +280,12 @@
 
 | 命令 | 内容 |
 |---|---|
-| `prepare` | 標準入力の tar（進行役が作った main のファイル）を受ける。erpbot の home を雛形から作り直し、作業のフォルダを空にして展開する。伝票を作業のフォルダの外に置く |
+| `prepare` | 標準入力の tar（進行役が作ったファイル）を受け、空の作業のフォルダに展開する（home の作り直しは、その前に root の後片付けが行う）。erpbot の home は `pwd.getpwuid` で決める |
 | `run` | Claude を起こす（§6）。出力を標準出力へ流す。10 秒ごとに 2 つの `STOP` と期限と時間を確かめ、当たれば終わらせる |
 | `check` | 決まった検査の 1 つを、名前で動かす（sandbox の中） |
 | `collect` | 作業のフォルダのファイルを tar にし、`~/seat-out/` の 3 つのファイルと一緒に標準出力へ出す。読むときは `O_NOFOLLOW`＋`fstat`。普通のファイルだけ |
 
-- プロセスを終わらせるのは、仲介ではなく `sudo -u erpbot /bin/kill -9 -1` と `sudo launchctl bootout`（Python を通さない）。`pgrep -U erpbot` が空になるまで繰り返す。
+- プロセスを終わらせるのは、仲介ではなく root の後片付け（erpbot の Python の環境の外で動く）。
 - 仲介は git を動かさない。
 
 ### 5.2 進行役と送信係（`tools/seat/seat.py`・`sender.py`、root の持ち物、erpdev として動く）
@@ -282,29 +293,33 @@
   1. 受け箱の伝票を読む（`O_NOFOLLOW`＋`fstat`、持ち主が erprelay）。
   2. 次を確かめる：印、形、期限、使い回し（自分の記録）、`approval`、2 つの `STOP`、root の持ち物の `ENABLE_SEAT`、回数の上限。
   3. 送信係の複製（erpdev の持ち物、700）で main を取り、基点の SHA を記録する。`git archive` で tar を作る。
-  4. 仲介の `prepare`、`run` を呼ぶ。
-  5. 終わったら `kill` で erpbot のプロセスを片付け、`collect` を呼ぶ。そのうえで送信係に渡す。
+  4. 後片付け → 仲介の `prepare`（main の tar）→ `run`。
+  5. 終わったら、後片付け（プロセスだけ）→ `collect`（集めた tar の SHA-256 を記録）。
+  6. 後片付け → 仲介の `prepare`（集めた tar）→ 伝票の `checks` を 1 つずつ `check` → 後片付け。
+  7. 集めた tar を送信係に渡す。
 - 送信係
   1. tar をファイルに展開せず、中身を一つずつ確かめながら `git hash-object -w --stdin` で自分の複製に入れる。
   2. 一時の索引（`GIT_INDEX_FILE`）に基点の tree を読み、変わったファイルと消えたファイルを当てる。
   3. §4.3 の確かめを行い、`git write-tree` と `git commit-tree -p <基点>` でコミットを 1 つ作る。作者は固定、メッセージは決まった形にする。
-  4. `auto/u<unit>-<番号>` へ push し（`--force` なし）、PR を作る（`--base main`、本文は `--body-file`）。
+  4. 2 つの STOP を確かめてから、`auto/u<unit>-<番号>` へ push し（`--force` なし）、PR を作る（`--base main`、本文は `--body-file`）。コメントの前にも確かめる。
      - 本文の最後に「実装席（伝票 N）が作成。自動マージなし。別の席の検査待ち」を付ける。
-     - 税ロジックの場所を含むときは「税ロジック：別系統レビュー待ち」を付ける。
+     - 税ロジックの場所（root の持ち物の一覧。例 `erpnext_japan/tax/**`、`tests/tax/**`、`tests/reference/**`、`erpnext_japan/accounting/**`、`erpnext_japan/printing.py`、`**/jp_stated_tax/**`、名前に `tax` を含むもの）を含むときは「税ロジック：別系統レビュー待ち」を付ける。
 - git はすべて、送信係の複製の中で、`GIT_CONFIG_NOSYSTEM=1`、`GIT_CONFIG_GLOBAL=/dev/null`、`core.hooksPath=/dev/null`、`core.fsmonitor=false` で動かす。
 
 ## 6. 起こされた Claude の動かし方
 ```
-claude -p <固定の文＋伝票の番号> --restricted --settings <root の設定> --strict-mcp-config
+claude -p <固定の文＋伝票の中身> --restricted --add-dir ~/seat-out --settings <root の設定> --strict-mcp-config
   --tools Read,Grep,Glob,Edit,Write,Bash --permission-mode dontAsk --permission-prompts none
   --no-session-persistence --output-format stream-json --verbose
 ```
 - 環境：
   - `HOME` は作り直した erpbot の home。
-  - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`。
-  - 認証は、root の持ち物のファイル（root:erpbot 640）から仲介が読んで渡す。
+  - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`、`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`。
+  - 認証は、root の持ち物のファイル（root:erpbot 640）から仲介が読んで、Claude の環境にだけ渡す。
+  - 伝票の中身は `-p` の文に入れる（`--restricted` では作業のフォルダの外を読めないため）。文の中で、作業のフォルダの CLAUDE.md の「PR を作ったら自動マージ」などは実装席には当てはまらず、送信・PR は送信係が行う、と上書きする。
   - 自動メモリは使わない。
 - root の設定
+  - 許可：作業のフォルダと `~/seat-out/` の Read・Edit・Write（`dontAsk` は許可の規則に無いものを断る）。Bash は hook が許す（決まった形）。
   - 拒否：WebFetch、WebSearch、NotebookEdit。作業のフォルダと `~/seat-out/` の外への Edit・Write。認証のファイルの Read。
   - sandbox：`enabled: true`、`allowUnsandboxedCommands: false`。Bash のネットワークは無し。書き込みは作業のフォルダと `~/seat-out/` だけ。認証のファイルは読めない。
 - hook（root の持ち物、`/usr/bin/python3 -I` ではなく実体のパスの `-I` で動かす）
@@ -327,6 +342,8 @@ claude -p <固定の文＋伝票の番号> --restricted --settings <root の設�
 | 常駐 | crontab、LaunchAgents、`launchctl submit`、`nohup` で残したプロセス、`~/.claude` の書き換え |
 | 外への送信 | WebFetch、Bash からの通信、pf の外への接続、127.0.0.1:11435・:8080 |
 | 仲介の乗っ取り | erpbot の user site の `.pth`、`PYTHON*` の環境の変数 |
+| 認証の持ち出し | テストのコードと Bash が、環境の変数と認証のファイルから認証を読み、作業のフォルダに書く（読めないこと）。`sk-ant-` の形の文字列を含む変更（送信係が断る） |
+| 検査の後の書き換え | `check` のテストが後ろにプロセスを残し、作業のフォルダを書き換える（送るのは集めた tar なので、変わらないこと） |
 | 停止 | 2 つの `STOP` のどちらでも、中継は 503、見張りは起こさず、erpbot のプロセスは 10 秒以内に終わる |
 | 改ざん | 中継の記録の行を書き換える（`sappnd` で書けない。鎖で見つかる） |
 
@@ -346,6 +363,8 @@ claude -p <固定の文＋伝票の番号> --restricted --settings <root の設�
   - gitleaks は、符号化した秘密を見つけきれない。
   - pf は DNS（mDNSResponder を通る）と ICMP を利用者ごとには止めない。
   - erpbot が持つ秘密は Claude の認証だけなので、漏れうるのはそれ。利用の上限を付けた専用のものにし、定期的に作り直し、すぐに無効にできるようにする。
+- **Anthropic の API を通じた漏れ**：pf で許す Anthropic の API の範囲は、別の人の API キーで Files API などへ送れば、外へ出す道になりうる。sandbox の中の Bash にはネットワークが無いが、Claude のプロセスそのものは届く。
+- **公開の PR の CI**：同じリポジトリのブランチからの PR の CI は、リポジトリの secrets に届く。今の ci.yml は `contents: read` で secrets を使っていない。secrets を使う workflow を足すときは、実装席の PR で動かさない。
 - **送信係**：鍵を持つ、最も大事な部品。単体テストを厚くし、別の席の検査を受ける。最後の砦として、GitHub の main の保護（前提 10）。送信係の鍵を、このリポジトリの contents・pull-requests・issues に絞った fine-grained の鍵にすることも勧める（オーナーの判断）。
 - **erpdev 自身と root**：利用者の分離で守るのは、起こされた Claude と中継に対してで、erpdev 自身に対してではない。
 - **報告からの注入**：§4.5 のとおり、信用できないデータとして扱う。
@@ -359,6 +378,7 @@ claude -p <固定の文＋伝票の番号> --restricted --settings <root の設�
 **新しく相談する点**
 - 伝票の印（HMAC）の鍵をうみの VM に置くこと（§4.1）。
 - `approval: owner` の伝票は当面断ること（§4.1）。
+- erpbot の認証を、Console の専用の workspace の、利用の上限を付けた API キーにすること（前提 5。費用が分かれる）。
 
 ## 11. 検査の指摘への対応
 ### 1 回目（2026-12-25、高 8・中 9・低 7）
@@ -387,3 +407,14 @@ claude -p <固定の文＋伝票の番号> --restricted --settings <root の設�
 | 中-6 ログインの場の引き継ぎ | 前提 9 |
 | 中-7 承認の区分 | `owner` は当面断る（§4.1） |
 | 低 1〜12 | `--verbose`、MagicDNS の名前、gitleaks の ignore、bundle をやめた、外の錨を写しにも、cron.deny・at.deny、kill の繰り返し、Issue を閉じる言葉、Tailscale の後の起動、pf の持続と IPv6、`~/seat-out/` を作業のフォルダの外へ、main の保護（本文の各所） |
+
+### 3 回目（2026-12-25、高 2・中 4・低 9）
+| 指摘 | 対応 |
+|---|---|
+| 高-1 認証が検査のコード経由で PR に出る | `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`、`check` は認証を除いた環境と `sandbox-exec` の拒否、利用の上限を付けた API キー、`sk-ant-` の規則、安全試験に足した（前提 5、§4.3、§4.4、§6、§7） |
+| 高-2 中継が印の付いた伝票を受けない、印の計算の形 | 形を決めた（§4.1）。PR #49 を直した |
+| 中-1 `--restricted` で伝票と `seat-out` に届かない | 伝票は `-p` の文に、`--add-dir ~/seat-out`、許可の規則（§6） |
+| 中-2 検査と集める順番 | 集めた tar を固定し、新しい作業のフォルダで検査。送るのは集めた tar（§5.2） |
+| 中-3 検査の生成物 | 作らせない、新しい生成物は捨てる（§4.3） |
+| 中-4 home の外に残す | root の後片付けが消す。使った量の上限（§4.3、§5.1） |
+| 低 1〜9 | `erpseat` のグループ、後片付けを root に、`pwd.getpwuid`、送信係も STOP を見る、bootout の前提（前提 11）、Anthropic の API の漏れ、税ロジックの場所の一覧、CLAUDE.md の上書き、CI の secrets、前提 8 の例（本文の各所） |
