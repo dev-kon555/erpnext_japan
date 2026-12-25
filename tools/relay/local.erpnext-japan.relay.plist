@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.erpnext-japan.relay</string>
+  <key>UserName</key>
+  <string>erprelay</string>
+  <key>GroupName</key>
+  <string>erprelay</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>-I</string>
+    <string>/Library/Application Support/erpnext-japan/relay/relay.py</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>/var/empty</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>/var/empty</string>
+  <key>Umask</key>
+  <integer>23</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+  <key>StandardErrorPath</key>
+  <string>/private/var/log/erpnext-japan-relay.log</string>
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfProcesses</key>
+    <integer>64</integer>
+    <key>NumberOfFiles</key>
+    <integer>256</integer>
+  </dict>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>
