@@ -3,11 +3,11 @@
 設計：`docs/design/direct-channel.md` §4〜§7（PR #48）。中継は PR #49。**マージ、設置、有効化、利用者・鍵・sudoers の設定は、安全試験の結果をうみ経由でオーナーへ報告し、承認を得てから行う。** 有効にするのは、設計の前提 1〜11 を実機で確かめた後。
 
 ## 何をするか
-うみが中継に置いた、印の付いた作業伝票を確かめる。確かめが通ったら、別の利用者 `erpbot` で Claude を起こし、PR まで作る。
+うみが中継に置いた作業伝票を確かめる。確かめが通ったら、別の利用者 `erpbot` で Claude を起こし、PR まで作る。
 
 | 部品 | 利用者 | 中身 |
 |---|---|---|
-| `seat.py`（進行役） | erpdev（LaunchAgent、1 分ごと） | 次の伝票を確かめる：中継の記録、印（HMAC）、期限、使い回し、`approval: self`、検査の名前、STOP、`ENABLE_SEAT`、1 日 6 回。そのうえで、後片付け → prepare → run → collect → 検査 → 送信の順に進める |
+| `seat.py`（進行役） | erpdev（LaunchAgent、1 分ごと） | 次の伝票を確かめる：中継の記録、印（HMAC。任意で既定は無効：`ticket-key` を置いたときだけ必須）、期限、使い回し、`approval: self`、検査の名前、STOP、`ENABLE_SEAT`、1 日 6 回。そのうえで、後片付け → prepare → run → collect → 検査 → 送信の順に進める |
 | `broker.py`（仲介） | erpbot（sudo、Python の実体と `-I` まで固定） | prepare（tar を空の作業のフォルダへ）、run（Claude を起こして出力を流す）、check（`sandbox-exec` で検査）、peek・collect（報告と tar）。git を動かさない |
 | `cleanup.py`（後片付け） | root（sudo、引数なし） | erpbot の全プロセスを終わらせる、`launchctl bootout user/<uid>`、home を雛形から作り直す、全員が書ける場所の erpbot の持ち物を消す、crontab を確かめる |
 | `keyproxy.py`（鍵の中継） | erpkey（sudo、run の間だけ） | 127.0.0.1 の決まったポート（`keyproxy.json`）で待ち受ける。1 回だけの合言葉を確かめ、本文を許すものを並べる形で確かめて（サーバ側の道具・MCP コネクタ・URL の source を断る）、JSON にし直し、本物の API キーを付けて Anthropic へ送る。本物のキーは erpkey だけが読む |
@@ -31,7 +31,7 @@ SHA=<PR をマージしたコミットの SHA（40 桁）>
 curl -fsSL "https://raw.githubusercontent.com/dev-kon555/erpnext_japan/$SHA/tools/seat/install.sh" -o ~/seat-install.sh
 sudo sh ~/seat-install.sh install "$SHA"      # main から辿れるかを確かめ、差分・中身を見せて確認を取ってから置く
 sudo sh ~/seat-install.sh accounts            # erpbot、erpseat、sudoers（visudo で確かめる）、cron.deny・at.deny
-sudo sh ~/seat-install.sh ticket-key          # 伝票の印の鍵（表示は 1 回だけ。うみの VM へ）
+# sudo sh ~/seat-install.sh ticket-key        # 任意。伝票の印の鍵（置くと印が必須になる。今は置かない：2026-12-25 うみ）
 sudo sh ~/seat-install.sh claude-key          # API キー（専用の workspace、利用の上限つき、web search・web fetch は無効）。erpkey だけが読む
 sudo sh ~/seat-install.sh claude-bin <Claude Code の実行ファイル>   # root の持ち物として置く
 sudo sh ~/seat-install.sh venv <Python 3.12 の実体のパス>

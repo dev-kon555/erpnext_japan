@@ -3,7 +3,8 @@
 erpdev のユーザで 1 分ごとに動く（LaunchAgent）。プログラムは root の持ち物。
 
 1. 受け箱（中継の spool）の伝票を読む。持ち主が erprelay の普通のファイルだけ。
-2. 確かめる：中継の記録に ticket_sha256 があること、印（HMAC）、形、期限、使い回し（自分の記録）、
+2. 確かめる：中継の記録に ticket_sha256 があること、印（HMAC。任意で既定は無効。鍵のファイルがあるときだけ）、
+   形、期限、使い回し（自分の記録）、
    approval は self だけ、検査の名前、2 つの STOP、root の持ち物の ENABLE_SEAT、回数の上限。
 3. 送信係の複製で main を取り、基点を記録する。後片付け → prepare（main の tar）→ run。
 4. 後片付け（プロセス）→ collect（tar を固定）→ 後片付け → prepare（集めた tar）→ check → 後片付け。
@@ -32,7 +33,7 @@ EXPECTED_USER = "erpdev"
 HERE = Path(__file__).resolve().parent
 INSTALL = Path(os.environ.get("SEAT_INSTALL", "/Library/Application Support/erpnext-japan/seat"))
 ENABLE = INSTALL / "ENABLE_SEAT"
-KEY_FILE = INSTALL / "ticket-key"          # root:erpseat 640
+KEY_FILE = INSTALL / "ticket-key"          # root:erpseat 640。任意（無ければ印を確かめない。2026-12-25 うみ）
 KEYPROXY = INSTALL / "keyproxy.py"  # erpkey として動く。API キーは erpkey だけが読む
 CHECKS = INSTALL / "checks.json"
 GITLEAKS_CONFIG = INSTALL / "gitleaks.toml"
@@ -119,6 +120,24 @@ def sign(ticket: dict, key: bytes) -> str:
     return hmac.new(key, canonical(ticket), "sha256").hexdigest()
 
 
+def load_ticket_key(path: Path = None):
+    """伝票の印の鍵。無ければ None（印は任意で、既定は無効。設計 §4.1）。
+
+    あるときは root の持ち物の普通のファイルで、グループと他人が書けないこと。空や形の違いは止める（OSError）。
+    """
+    path = KEY_FILE if path is None else path
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+        raise OSError("伝票の印の鍵のファイルの形が違う: %s" % path)
+    key = path.read_bytes().strip()
+    if len(key) < 32:
+        raise OSError("伝票の印の鍵が短い: %s" % path)
+    return key
+
+
 def nonce_hash(nonce: str) -> str:
     return hashlib.sha256(("nonce:" + nonce).encode("utf-8")).hexdigest()
 
@@ -164,15 +183,18 @@ def check_paths(paths) -> None:
             raise Refused("allowed_paths の形が違う: %s" % p)
 
 
-def verify_ticket(raw: bytes, tid: str, key: bytes, accepted: set, used: dict, checks: dict, t: datetime) -> dict:
+def verify_ticket(raw: bytes, tid: str, key, accepted: set, used: dict, checks: dict, t: datetime) -> dict:
     if hashlib.sha256(raw).hexdigest() not in accepted:
         raise Refused("中継の記録に無い伝票")
     ticket = json.loads(raw.decode("utf-8"))
     if not isinstance(ticket, dict) or ticket.get("id") != tid:
         raise Refused("伝票の番号が合わない")
     sig = ticket.get("sig")
-    if not isinstance(sig, str) or not re.fullmatch(r"[0-9a-f]{64}", sig) or not hmac.compare_digest(sign(ticket, key), sig):
-        raise Refused("印が合わない")
+    if "sig" in ticket and (not isinstance(sig, str) or not re.fullmatch(r"[0-9a-f]{64}", sig)):
+        raise Refused("印の形が違う")
+    if key is not None:  # 鍵を置いたときだけ、印を必須にして確かめる
+        if sig is None or not hmac.compare_digest(sign(ticket, key), sig):
+            raise Refused("印が合わない")
     if ticket.get("approval") != "self":
         raise Refused("approval が self ではない（owner の伝票は当面扱わない）")
     try:
@@ -553,7 +575,11 @@ def main() -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return 0  # 動いている
-    key = KEY_FILE.read_bytes().strip()
+    try:
+        key = load_ticket_key()
+    except OSError as e:
+        log({"event": "ticket_key_broken", "reason": str(e)[:200]})
+        return 1
     checks = json.loads(CHECKS.read_text(encoding="utf-8"))
     relay_uid = pwd.getpwnam(RELAY_USER).pw_uid
     accepted = accepted_hashes(RELAY_LOG, relay_uid)

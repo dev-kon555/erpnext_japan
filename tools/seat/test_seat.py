@@ -46,10 +46,68 @@ def raw_of(t):
     return json.dumps(t, ensure_ascii=False, indent=1, sort_keys=True).encode()
 
 
-def verify(t, used=None, raw=None, accepted=None):
+def verify(t, used=None, raw=None, accepted=None, key=KEY):
     raw = raw or raw_of(t)
     accepted = {hashlib.sha256(raw).hexdigest()} if accepted is None else accepted
-    return seat.verify_ticket(raw, "T20270110030000-abcdef", KEY, accepted, used or {"nonces": []}, CHECKS, NOW)
+    return seat.verify_ticket(raw, "T20270110030000-abcdef", key, accepted, used or {"nonces": []}, CHECKS, NOW)
+
+
+def unsigned(**over):
+    t = ticket(**over)
+    del t["sig"]
+    return t
+
+
+# ---------------------------------------------------------------- 印は任意（既定は無効。2026-12-25 うみ）
+
+def test_no_key_accepts_unsigned_ticket():
+    assert verify(unsigned(), key=None)["unit"] == "21"
+
+
+def test_no_key_does_not_check_sig_value():
+    t = ticket()
+    t["sig"] = "0" * 64
+    assert verify(t, key=None)["unit"] == "21"
+
+
+@pytest.mark.parametrize("bad", ["", "XYZ", "0" * 63, "A" * 64, 5, None])
+def test_no_key_still_checks_sig_form(bad):
+    t = unsigned()
+    t["sig"] = bad  # null も含め、項目があれば形を確かめる（省くときは項目ごと省く）
+    with pytest.raises(seat.Refused, match="印の形"):
+        verify(t, key=None)
+
+
+def test_no_key_other_checks_still_apply():
+    with pytest.raises(seat.Refused, match="期限切れ"):
+        verify(unsigned(expires_at="2027-01-10T02:00:00Z"), key=None)
+    with pytest.raises(seat.Refused, match="approval"):
+        verify(unsigned(approval="owner"), key=None)
+    with pytest.raises(seat.Refused, match="中継の記録"):
+        verify(unsigned(), key=None, accepted=set())
+
+
+def test_with_key_unsigned_is_refused():
+    with pytest.raises(seat.Refused, match="印が合わない"):
+        verify(unsigned())
+
+
+def test_load_ticket_key_absent_is_none(tmp_path):
+    assert seat.load_ticket_key(tmp_path / "ticket-key") is None
+
+
+def test_load_ticket_key_rejects_non_root(tmp_path):
+    f = tmp_path / "ticket-key"
+    f.write_text("k" * 64)
+    with pytest.raises(OSError):  # テストの利用者は root ではない
+        seat.load_ticket_key(f)
+
+
+def test_load_ticket_key_rejects_symlink(tmp_path):
+    (tmp_path / "real").write_text("k" * 64)
+    (tmp_path / "ticket-key").symlink_to(tmp_path / "real")
+    with pytest.raises(OSError):
+        seat.load_ticket_key(tmp_path / "ticket-key")
 
 
 # ---------------------------------------------------------------- 印と伝票

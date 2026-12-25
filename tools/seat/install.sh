@@ -4,7 +4,7 @@
 #
 #   sudo sh install.sh install <コミットの SHA（40 桁）>   # 置く・更新する（無効のまま）
 #   sudo sh install.sh accounts                          # 利用者 erpbot、グループ erpseat、sudoers、cron.deny・at.deny
-#   sudo sh install.sh ticket-key                        # 伝票の印の鍵を作る（表示は 1 回だけ）
+#   sudo sh install.sh ticket-key                        # 任意。伝票の印の鍵を作る（置くと印が必須。表示は 1 回だけ）
 #   sudo sh install.sh claude-key                        # erpbot の Claude の API キーを置く（標準入力から）
 #   sudo sh install.sh venv <Python 3.12 の実体のパス>     # 検査に使う venv（ハッシュで固定した依存）
 #   sudo sh install.sh enable | disable                  # 実装席を有効・無効にする
@@ -191,9 +191,8 @@ PY
     exit 0 ;;
   enable)
     need_installed
-    for f in ticket-key keys/claude-token.json; do
-      [ -f "$D/$f" ] || { echo "先に ${f} を用意してください" >&2; exit 1; }
-    done
+    [ -f "$D/keys/claude-token.json" ] || { echo "先に claude-key を用意してください" >&2; exit 1; }
+    # ticket-key は任意（無ければ印を確かめない。2026-12-25 うみ）
     [ -f "$SUDOERS" ] || { echo "先に accounts を実行してください" >&2; exit 1; }
     [ -x "$D/venv/bin/python" ] || { echo "先に venv を実行してください" >&2; exit 1; }
     [ -x "$D/claude/claude" ] || { echo "先に claude-bin を実行してください" >&2; exit 1; }
@@ -306,4 +305,4 @@ mv "$NEW" "$D"
 rm -rf "$P/seat.old"
 install -o root -g wheel -m 644 "$TMP/$PLIST" "/Library/LaunchAgents/$PLIST"
 echo "置いた：$SHA"
-if [ -f "$D/ENABLE_SEAT" ]; then echo "実装席：有効"; else echo "実装席：無効（accounts、ticket-key、claude-key、venv、enable の順）"; fi
+if [ -f "$D/ENABLE_SEAT" ]; then echo "実装席：有効"; else echo "実装席：無効（accounts、claude-key、venv、enable の順。ticket-key は任意）"; fi
