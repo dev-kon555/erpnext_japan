@@ -200,6 +200,10 @@ def main() -> int:
         if mode not in ("full", "procs"):
             raise Refused("mode は full か procs")
         pw = bot_account()
+        try:  # 鍵の中継（erpkey）も終わらせる
+            kill_all(pwd.getpwnam("erpkey").pw_uid)
+        except KeyError:
+            pass
         left = kill_all(pw.pw_uid)
         bootout(pw.pw_uid)
         left = left or kill_all(pw.pw_uid)

@@ -322,7 +322,7 @@ def start_keyproxy():
     p = subprocess.Popen(["/usr/bin/sudo", "-n", "-u", "erpkey", PY, "-I", str(KEYPROXY)], stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     p.stdin.write((json.dumps({"token": token}) + "\n").encode())
-    p.stdin.close()
+    p.stdin.flush()  # 標準入力は開けたままにする（閉じると鍵の中継が終わる）
     port = p.stdout.readline().decode().strip()
     if not port.isdigit() or port == "0":
         p.kill()
@@ -331,7 +331,13 @@ def start_keyproxy():
 
 
 def stop_keyproxy(proxy) -> None:
-    """鍵の中継を終わらせる（erpkey のプロセスなので sudo で起こした親を終わらせると子も終わる）。"""
+    """鍵の中継を終わらせる：標準入力を閉じる（EOF で鍵の中継が自分で終わる）。残れば sudo に信号を送る。"""
+    try:
+        proxy.stdin.close()
+        proxy.wait(timeout=10)
+        return
+    except (subprocess.TimeoutExpired, OSError):
+        pass
     try:
         proxy.terminate()
         proxy.wait(timeout=10)

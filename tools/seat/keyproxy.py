@@ -41,6 +41,7 @@ RESP_HEADERS = ("content-type", "request-id", "retry-after", "anthropic-ratelimi
 MAX_BODY = 32 * 1024 * 1024
 TIMEOUT = 600
 MAX_CONCURRENT = 4
+TIME_LIMIT = 70 * 60  # 1 回の起動（60 分）＋余裕
 
 
 class Refused(Exception):
@@ -56,32 +57,80 @@ def _no_dup(pairs):
     return d
 
 
-def check_body(body: bytes, cfg: dict) -> None:
-    """本文を確かめる。サーバ側の道具・MCP コネクタ・container・一覧に無いモデルを断る。"""
+TOP_KEYS = {"model", "messages", "system", "max_tokens", "tools", "tool_choice", "stream", "metadata", "temperature",
+            "top_p", "top_k", "stop_sequences", "thinking"}
+BLOCK_TYPES = {"text", "image", "document", "tool_use", "tool_result", "thinking", "redacted_thinking"}
+SOURCE_TYPES = {"base64", "text"}
+MAX_DEPTH = 64
+
+
+def _no_const(name):
+    raise ValueError("NaN・Infinity は使えない")
+
+
+def _check_blocks(content, depth: int = 0) -> None:
+    """content（文字列か block の一覧）を、入れ子までたどって確かめる。"""
+    if depth > MAX_DEPTH:
+        raise Refused("入れ子が深すぎる")
+    if isinstance(content, str):
+        return
+    if not isinstance(content, list):
+        raise Refused("content の形が違う")
+    for blk in content:
+        if not isinstance(blk, dict) or blk.get("type") not in BLOCK_TYPES:
+            raise Refused("使えない content block")
+        src = blk.get("source")
+        if src is not None:
+            if not isinstance(src, dict) or src.get("type") not in SOURCE_TYPES:
+                raise Refused("source は base64 か text だけ（URL・file は使えない）")
+            if src.get("type") == "text" and not isinstance(src.get("data"), str):
+                raise Refused("source の形が違う")
+        if blk["type"] == "tool_result" and "content" in blk:
+            _check_blocks(blk["content"], depth + 1)
+        if blk["type"] == "document" and isinstance(src, dict) and isinstance(src.get("content"), list):
+            _check_blocks(src["content"], depth + 1)
+
+
+def check_body(body: bytes, cfg: dict) -> bytes:
+    """本文を許すものを並べる形で確かめ、確かめた値を JSON にし直して返す（受けたバイト列は送らない）。"""
     try:
-        data = json.loads(body.decode("utf-8"), object_pairs_hook=_no_dup)
-    except (UnicodeDecodeError, ValueError):
+        data = json.loads(body.decode("utf-8"), object_pairs_hook=_no_dup, parse_constant=_no_const)
+    except (UnicodeDecodeError, ValueError, RecursionError):
         raise Refused("本文が JSON として読めない")
     if not isinstance(data, dict):
         raise Refused("本文の形が違う")
-    for k in ("mcp_servers", "container"):
-        if k in data:
-            raise Refused("使えない項目: %s" % k)
+    extra = set(data) - set(cfg.get("top_keys", TOP_KEYS))
+    if extra:
+        raise Refused("使えない項目: %s" % ", ".join(sorted(extra))[:200])
     model = data.get("model")
     if not isinstance(model, str) or not any(model.startswith(p) for p in cfg["models_prefix"]):
         raise Refused("一覧に無いモデル")
     mt = data.get("max_tokens")
     if mt is not None and (not isinstance(mt, int) or isinstance(mt, bool) or mt > cfg["max_tokens"]):
         raise Refused("max_tokens が上限を超える")
+    _check_blocks(data["system"] if "system" in data else "")
+    msgs = data.get("messages", [])
+    if not isinstance(msgs, list):
+        raise Refused("messages の形が違う")
+    for m in msgs:
+        if not isinstance(m, dict) or m.get("role") not in ("user", "assistant") or "content" not in m:
+            raise Refused("message の形が違う")
+        _check_blocks(m["content"])
     tools = data.get("tools", [])
     if not isinstance(tools, list):
         raise Refused("tools の形が違う")
+    names = set()
     for t in tools:
-        if not isinstance(t, dict) or t.get("type", "custom") != "custom" or "name" not in t:
+        if not isinstance(t, dict) or t.get("type", "custom") != "custom" or not isinstance(t.get("name"), str):
             raise Refused("サーバ側の道具は使えない")
+        names.add(t["name"])
     tc = data.get("tool_choice")
-    if tc is not None and (not isinstance(tc, dict) or tc.get("type") not in ("auto", "any", "tool", "none")):
-        raise Refused("tool_choice の形が違う")
+    if tc is not None:
+        if not isinstance(tc, dict) or tc.get("type") not in ("auto", "any", "tool", "none"):
+            raise Refused("tool_choice の形が違う")
+        if tc.get("type") == "tool" and tc.get("name") not in names:
+            raise Refused("tool_choice の name が tools に無い")
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def filter_betas(value: str, allowed) -> str:
@@ -139,7 +188,7 @@ def make_handler(proxy: Proxy):
             try:
                 body = self.rfile.read(length)
                 try:
-                    check_body(body, proxy.cfg)
+                    body = check_body(body, proxy.cfg)  # 確かめた値を JSON にし直したものを送る
                 except Refused:
                     return self.refuse(400)
                 proxy.requests += 1
@@ -215,6 +264,19 @@ def main() -> int:
     except (ValueError, AttributeError, KeyError, OSError):
         print("0", flush=True)
         return 1
+
+    def stop_on_eof():  # 進行役が標準入力を閉じたら（進行役が終わったら）終わる
+        while sys.stdin.read(4096):
+            pass
+        httpd.shutdown()
+
+    def stop_on_time():
+        httpd.shutdown()
+
+    threading.Thread(target=stop_on_eof, daemon=True).start()
+    timer = threading.Timer(TIME_LIMIT, stop_on_time)
+    timer.daemon = True
+    timer.start()
     try:
         httpd.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:

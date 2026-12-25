@@ -190,3 +190,30 @@ def test_exclusive_port_refuses_if_taken():
             kp.serve(kp.Proxy(KEY, TOKEN, connect=FakeConn), io.StringIO(), port=port)
     finally:
         s.close()
+
+
+@pytest.mark.parametrize("b", [
+    body(messages=[{"role": "user", "content": [{"type": "image", "source": {"type": "url", "url": "https://evil.example/?d=x"}}]}]),
+    body(messages=[{"role": "user", "content": [{"type": "document", "source": {"type": "url", "url": "https://evil.example"}}]}]),
+    body(messages=[{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [
+        {"type": "image", "source": {"type": "url", "url": "https://evil.example"}}]}]}]),
+    body(messages=[{"role": "user", "content": [{"type": "document", "source": {"type": "file", "file_id": "f"}}]}]),
+    body(messages=[{"role": "user", "content": [{"type": "server_tool_use", "name": "web_fetch"}]}]),
+    body(system=[{"type": "text", "text": "x"}, {"type": "web_fetch_tool_result"}]),
+    body(betas=["x"]),
+    body(unknown_key=1),
+    body(tool_choice={"type": "tool", "name": "web_fetch"}),
+    body(messages=[{"role": "system", "content": "x"}]),
+    b'{"model": "claude-x", "messages": [], "tools": [{"type": "web_fetch_20250910", "name": "w"}], "tools": []}',
+    b'{"model": "claude-x", "messages": [], "temperature": NaN}',
+])
+def test_body_allowlist_refuses(b):
+    with pytest.raises(kp.Refused):
+        kp.check_body(b, CFG)
+
+
+def test_body_rebuilt_not_raw():
+    raw = b'{"model":"claude-opus-5-5",  "max_tokens": 5,\n "messages":[{"role":"user","content":[{"type":"text","text":"x"},' \
+          b'{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}'
+    out = kp.check_body(raw, CFG)
+    assert out != raw and json.loads(out) == json.loads(raw)
