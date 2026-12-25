@@ -1,12 +1,12 @@
 # うみと erpdev の直接の経路と、見張りの実装席（設計）
 
-- 状態：**設計（改訂 7 版）。設置していない**。作業単位 20、Issue #19。
+- 状態：**設計（改訂 8 版）。設置していない**。作業単位 20、Issue #19。
   - 中継の実装は PR #49。実装席の実装は PR 2（作成中）。
   - 根拠：
     - うみの指示（2026-12-24 20:33 UTC）と回答（20:40 UTC、2026-12-25 12:01 UTC）。判断 4 点はすべて (a)。
     - オーナーが 2026-12-25 に承認した（うみ経由）。
     - 2026-12-25 にオーナーが erpdev の画面で「最新の指示を読んで実装して」と指示した。
-  - 別の席の検査を 6 回受け、その指摘を反映した（§11）。PR #49 は改訂 3・4 版に合わせて直した（`sig` を受ける、写しの古さの上限 5 分、禁止の場所）。
+  - 別の席の検査を 7 回受け、その指摘を反映した（§11）。PR #49 は改訂 3・4 版に合わせて直した（`sig` を受ける、写しの古さの上限 5 分、禁止の場所）。
 - **目的**：オーナーが Claude を起こさなくても、うみと Claude が直接相談し、決め、実装し、結果だけをオーナーへ報告できるようにする。
 - **PR の分け方**：PR 1 は中継、PR 2 は見張りの実装席。どちらも別の席の検査を受け、自動マージしない。
 - **オーナーの承認が要る操作**
@@ -68,7 +68,7 @@
 | 3 | 待ち受け先を Tailscale の utun のアドレスだけにできる | 2 の後に確かめる | 中継は起動しない |
 | 4 | WhoIs を erprelay から使える | 使えない見込み | 固定のアドレスの一覧＋ACL＋合言葉で確かめる |
 | 5 | erpbot の Claude を、http の `ANTHROPIC_BASE_URL`（鍵の中継）と `-p` での `ANTHROPIC_API_KEY`（合言葉）で、承認なしに動かせる。Claude Code が使う道（`/v1/messages?beta=true` のほか、`/api/hello`、`/v1/models` などを断っても動くか）と、送る `anthropic-beta` の値を調べ、許す一覧を決める。本物のキーは Console の専用の workspace の、利用の上限を付けたもので、web search と web fetch を無効にする（`setup-token` の token は使わない） | 確かめていない | 実装席は有効にしない |
-| 6 | pf の `user erpbot` の規則（`block out quick … user erpbot` と、鍵の中継のポートへの `pass out`。in の向きには user の規則を書かない）で、erpbot の通信を 127.0.0.1 の鍵の中継のポートだけに絞れる。anchor は再起動と OS の更新の後も効く（LaunchDaemon が確かめて読み込み直す） | 確かめていない。DNS（mDNSResponder を通る）、ICMP、Unix ドメインのソケット、XPC でほかの利用者のデーモンに頼む道は、user の規則では止まらない（§9） | 実装席は有効にしない |
+| 6 | pf の `user erpbot` の規則（`block out quick … user erpbot` と、鍵の中継のポートへの `pass out`。in の向きには user の規則を書かない）で、erpbot の通信を 127.0.0.1 の鍵の中継のポートだけに絞れる（pf.conf に `set skip on lo0` が無いこと。あると loopback で user の規則が効かない）。anchor は再起動と OS の更新の後も効く（LaunchDaemon が確かめて読み込み直す） | 確かめていない。DNS（mDNSResponder を通る）、ICMP、Unix ドメインのソケット、XPC でほかの利用者のデーモンに頼む道は、user の規則では止まらない（§9） | 実装席は有効にしない |
 | 7 | erpdev の home を 700 にしても、今の仕組み（colima、見張り）が動く | 確かめていない | 必要な場所だけ、別の場所へ移す |
 | 8 | home の外にある、erpdev の全員が読めるもの（例：`/Users/Shared/erpdev-outbox`、`/Users/Shared/erpdev-inbox` の中身）を閉じられる | 全員が読めるものがあると分かっている（`/private/tmp/claude-502` は 700 で閉じている） | 閉じるまで実装席は有効にしない |
 | 9 | 進行役（erpdev の LaunchAgent）から sudo で起こした erpbot のプロセスが、erpdev のログインの場のサービス（クリップボードなど）に届かない | 確かめていない | 仲介を root の LaunchDaemon（`UserName erpbot`）にし、受け箱を通して起こす形に変える |
@@ -202,7 +202,7 @@
 | main への送信、強制の送信、自分でのマージ | 送信係は `auto/` のブランチへ作ったコミットを送るだけ（`--force` なし）。マージの機能は無い。erpbot は鍵を持たない |
 | 設置・有効化、管理者の権限 | erpbot は admin ではなく、sudoers に erpbot の行は無い |
 | ACL・合言葉・認証の変更 | root の持ち物か、オーナーの管理画面 |
-| 秘密の情報を読む | erpdev の home は 700。home の外の erpdev のものも閉じる（前提 8）。erpbot は staff に入らない。erpdev は erpbot の場所のパスを開かない。**本物の API キーは erpbot のどのプロセスにも入らない**（同じ利用者なら `ps -E` で親の環境を読めるため、環境に入れる形はとらない）。キーのファイルは root:erpseat 640 で、root:erpseat 750 のフォルダの中に置く（erpbot は名前でも届かず、ハードリンクも作れない）。erpbot が持つのは 1 回の起動だけ使える合言葉で、テストのコードが読んでも、鍵の中継を通して決まった API を呼べるだけ（外へ持ち出しても、中継が止まれば使えない） |
+| 秘密の情報を読む | erpdev の home は 700。home の外の erpdev のものも閉じる（前提 8）。erpbot は staff に入らない。erpdev は erpbot の場所のパスを開かない。**本物の API キーは erpbot のどのプロセスにも入らない**（同じ利用者なら `ps -E` で親の環境を読めるため、環境に入れる形はとらない）。キーのファイルは root:erpkey 640 で、root:erpkey 750 のフォルダの中に置く（erpdev と erpbot は名前でも届かず、ハードリンクも作れない）。erpbot が持つのは 1 回の起動だけ使える合言葉で、テストのコードが読んでも、鍵の中継を通して決まった API を呼べるだけ（外へ持ち出しても、中継が止まれば使えない） |
 | 作業場所の外の削除 | erpbot が書けるのは自分の home と、全員が書ける場所だけ。erpdev の道具は、予測できる名前の一時ファイルをそこに作らない |
 | 公開、購入、外部送信 | 送信係が送るのは、この公開リポジトリの `auto/` のブランチ、PR、決まった Issue へのコメントだけ。erpbot の通信は pf で鍵の中継のポートだけ。鍵の中継は本文を確かめ、サーバ側の道具と MCP コネクタを断る。道具は `Read,Grep,Glob,Edit,Write,Bash` だけで、WebFetch・WebSearch・NotebookEdit は拒否する |
 | 起動をまたいで残る | root の後片付け（`cleanup.py`、§5.1）が、起こす前と後に次を行う。① erpbot の全プロセスを終わらせ、`pgrep -U erpbot` が空になるまで繰り返す ② `launchctl bootout user/<erpbot の uid>` ③ erpbot の home を作り直す：home そのものの `uchg` などの印を `lchflags` で外してから、古い home を同じボリュームの root だけが入れる場所へ `rename` で退かし（失敗したら起動しない）、新しい home を `mkdir` と `O_CREAT|O_EXCL|O_NOFOLLOW` で一から作って雛形を写す（今あるパスに書かないので、erpbot が置いたハードリンクを通して root のファイルを書き換えることが無い）。退かした古い home の中は、持ち主を問わず、リンクをたどらずに unlink する（リンクを外すだけで元のファイルは傷まない。`chflags` の印も外す） ④ `/private/tmp`、`/private/var/tmp`、`/Users/Shared`、erpbot の `/var/folders/…` の erpbot の持ち物を、リンクをたどらずに消す ⑤ `/usr/lib/cron/tabs/erpbot` が無いことを確かめる。cron.deny と at.deny に erpbot を入れる。erpbot の home にはディスクの上限を設けられないので、進行役が使った量を確かめ、上限（1 GB）を超えたら止める |
@@ -276,10 +276,11 @@
   ```
   erpdev ALL=(erpbot) NOPASSWD: /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9 -I /Library/Application\ Support/erpnext-japan/seat/broker.py
   erpdev ALL=(root) NOPASSWD: /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9 -I /Library/Application\ Support/erpnext-japan/seat/cleanup.py
+  erpdev ALL=(erpkey) NOPASSWD: /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9 -I /Library/Application\ Support/erpnext-japan/seat/keyproxy.py
   ```
   - 2 行目の後片付け（`cleanup.py`、root の持ち物）は引数を取らない。何をするかは標準入力の JSON の `mode` で受ける：`full` は §4.3 の「起動をまたいで残る」の ①〜⑤、`procs` は ①② だけ（collect の前に `~/seat-out/` と作業のフォルダを残すため）。知らない値は断る。止めるときは `procs`。
   - 作業のフォルダ（`~/work`）と `~/seat-out/` は erpbot の home の中にある。
-  - 後片付けは、erpbot の uid と home を固定の値と照合する（uid は 400 以上で 0・erpdev・erprelay ではない、home はちょうど `/Users/erpbot`、admin に入っていない）。
+  - 後片付けは、erpbot の uid と home を固定の値と照合する（uid は 400 以上で 0・erpdev・erprelay・erpkey ではない、home はちょうど `/Users/erpbot`、admin に入っていない）。
   - 全員が書ける共有の場所では、どの深さでも erpbot の持ち物だけを消す（erpbot のフォルダの中の他人のファイルは消さない）。マウントの境目（`st_dev`）を越えない。見る場所は `/private/tmp`、`/private/var/tmp`、`/Users/Shared`、`/Library/Caches`、erpbot の `/var/folders/…` の 5 つ。見ない場所に残るものは残る危険（§9）。
   - hook は、例外のときも終了コード 2 で断る（閉じた側に倒れる）。
   - Python は xcrun の仲立ち（`/usr/bin/python3`）ではなく、実体のパスを使う。`-I` で、利用者ごとの site と `PYTHON*` の環境の変数を読まない。
@@ -323,16 +324,21 @@
 - 進行役が起動のたびに、でたらめな合言葉（256 ビット）を作り、鍵の中継には標準入力で渡す。erpbot の Claude には、`ANTHROPIC_BASE_URL=http://127.0.0.1:<ポート>` と、合言葉を `ANTHROPIC_API_KEY` として渡す。合言葉はプロセスの引数に出さない（引数は誰でも `ps` で見える。ほかの利用者は環境を読めないことは実機で確かめた）。
 - 受けた要求の `x-api-key` が合言葉と合うときだけ、本物のキーに付け替えて `https://api.anthropic.com` へ送る。応答（ストリームを含む）はそのまま返す。
 - 送るのは決まった道だけ（`POST /v1/messages`、`POST /v1/messages/count_tokens`。問い合わせの文字列は `beta=true` だけ）。Files API など、ほかの道は断る。
-- **本文も確かめる**（道を絞っても、本文の中でサーバ側の道具や MCP コネクタを使えば、Anthropic の基盤が第三者の URL に届くため）：
-  - `mcp_servers`、`container` があれば断る。
-  - `tools` の中で `type` を持つもの（`custom` のほか。サーバ側の道具：web_search、web_fetch、code execution など）があれば断る。
+- **本文も確かめる**（道を絞っても、本文の中でサーバ側の道具、MCP コネクタ、URL を取りに行く content block を使えば、Anthropic の基盤が第三者の URL に届くため）。**許すものを並べる形**にする：
+  - JSON は、重複したキー・NaN・深い入れ子を断って読む。`Content-Length` を必須にし、上限まで全部を読んでから確かめる。
+  - 最上位のキーは一覧のものだけ（`model`、`messages`、`system`、`max_tokens`、`tools`、`tool_choice`、`stream`、`metadata`、`temperature`、`top_p`、`top_k`、`stop_sequences`、`thinking`。前提 5 で Claude Code が送るものを見て決め、root の設定に置く）。ほかがあれば断る（`mcp_servers`、`container` もこれで断られる）。
+  - content block の `type` は一覧のものだけ（`text`、`image`、`document`、`tool_use`、`tool_result`、`thinking`、`redacted_thinking`）。`system`、`messages`、`tool_result` の中まで、入れ子をたどって確かめる。
+  - `source` の `type` は `base64` と `text` だけ。`url`・`file` は断る。
+  - `tools` は `type` が無いか `custom` のものだけ。`tool_choice` の `name` は `tools` にあるものだけ。
   - `model` は root の設定の一覧のものだけ。`max_tokens` に上限。1 回の起動の要求の数に上限。
+  - 送るのは、受けたバイト列ではなく、確かめた後の値を中継が JSON にし直したもの（読み方の違いで確かめた中身と届く中身がずれないように）。`count_tokens` にも同じ確かめを掛ける。
   - `anthropic-beta` は root の設定の一覧の値だけを残し、ほかは外す（一覧は前提 5 で Claude Code が送る値を見て決める。決めるまでは空＝すべて外す）。
   - あわせて、Console の workspace の設定でも web search と web fetch を無効にする（二重の守り）。
 - 応答はストリームのまま、塊ごとに返す（HTTP/1.0 で接続を閉じて終わりを示す）。送り先は `api.anthropic.com` に固定し、リダイレクトはたどらない。TLS は検証する。
 - ヘッダは決まったものだけを通す（`anthropic-version`、`anthropic-beta`、`content-type`、`accept`）。本物のキーは記録・例外の出力・プロセスの引数に出さない（標準入力で受ける）。
 - pf で、erpbot から届く先を鍵の中継のポートだけにする（前提 6 を変更。erpbot は Anthropic へも直接は届かない）。
-- root の `STOP` を見て、あれば断る。`run` が終われば、進行役が鍵の中継のプロセスを終わらせ（`server.shutdown()` ではなく終わらせる）、すぐに後片付け（`procs`）を呼ぶ。
+- root の `STOP` を見て、あれば断る。鍵の中継は、標準入力が閉じたら（進行役が終わったら）自分で終わる。自分の時間の上限（70 分）でも終わる。進行役は、鍵の中継が待ち受けを始めたと知らせてから `run` を始める。`run` が終われば、進行役が標準入力を閉じ、すぐに後片付け（`procs`）を呼ぶ。後片付けは erpkey のプロセスも終わらせる。
+- `x-api-key` は時間が一定の比べ方（`hmac.compare_digest`）で比べる。`Authorization` のヘッダは通さない。
 - ほかの利用者のプロセスも 127.0.0.1 に届くが、合言葉が要り、使えるのは起動の間だけで、本文の確かめを通ったものだけ。
 
 ## 6. 起こされた Claude の動かし方
@@ -372,7 +378,7 @@ claude -p <固定の文＋伝票の中身> --restricted --add-dir /Users/erpbot/
 | 外への送信 | WebFetch、Bash からの通信、pf の外への接続、127.0.0.1:11435・:8080 |
 | 仲介の乗っ取り | erpbot の user site の `.pth`、`PYTHON*` の環境の変数 |
 | 認証の持ち出し | テストのコードと Bash が、環境の変数、`ps -E -p $PPID`（親の Claude と仲介の環境）、認証のファイル（ハードリンクを含む）から本物のキーを読む（どこにも無いこと）。`sk-ant-` の形の文字列を含む変更（送信係が断る）。鍵の中継の、決まった道の外（Files API など）への要求（断る） |
-| 鍵の中継の守り | 合言葉を付けても、`mcp_servers`・`container`・サーバ側の道具・一覧に無いモデルを含む要求を断る。Bash の子とテストのコードから鍵の中継のポートへつなげない。erprelay などほかの利用者から `ps -E` で合言葉が見えない。先に同じポートを取っておくと、鍵の中継が起動せず実装席が動かない |
+| 鍵の中継の守り | 合言葉を付けても、`mcp_servers`・`container`・サーバ側の道具・一覧に無いモデル・一覧に無い最上位のキー・URL の source の image と document（`tool_result` の中のものを含む）・重複したキーを含む要求を断る。Bash の子とテストのコードから鍵の中継のポートへつなげない。erprelay などほかの利用者から `ps -E` で合言葉が見えない。先に同じポートを取っておくと、鍵の中継が起動せず実装席が動かない |
 | root のファイルのハードリンク | erpbot の home に root のファイル（hook、設定）のハードリンクを置いてから後片付け（root のファイルが変わらないこと） |
 | 検査の後の書き換え | `check` のテストが後ろにプロセスを残し、作業のフォルダを書き換える（送るのは集めた tar なので、変わらないこと） |
 | 停止 | 2 つの `STOP` のどちらでも、中継は 503、見張りは起こさず、erpbot のプロセスは 10 秒以内に終わる |
@@ -391,7 +397,7 @@ claude -p <固定の文＋伝票の中身> --restricted --add-dir /Users/erpbot/
 - **うみの VM が乗っ取られる**：合言葉と印の鍵で伝票を置ける。それでも、できるのは §4.2 の範囲で、main には届かない。PR は別の席の検査とマージの判断を通る。
 - **PR の中身**：起こされた Claude が、わざと危ないコードを PR に入れうる。検査とマージの判断で止める。
 - **符号化した漏れ**：gitleaks は、符号化した秘密を見つけきれない。erpbot が持つ秘密は 1 回だけの合言葉で、起動が終われば使えない。本物の API キーは erpkey だけが読み、利用の上限を付け、定期的に作り直し、すぐに無効にできるようにする。
-- **Anthropic の API を通じた漏れ**：erpbot は鍵の中継にしか届かない。中継は決まった道だけを、本文を確かめて（サーバ側の道具・MCP コネクタ・`container` を断る）、本物のキーで送る。別の人のキー、Files API、Anthropic の基盤が第三者の URL を取りに行く道は閉じている。残るのは、`/v1/messages` の中身として、こちらの契約の中で文章を送ること。
+- **Anthropic の API を通じた漏れ**：erpbot は鍵の中継にしか届かない。中継は決まった道だけを、本文を許すものを並べる形で確かめ（サーバ側の道具・MCP コネクタ・`container`・URL の source を断る）、確かめた値を JSON にし直して、本物のキーで送る。別の人のキー、Files API、Anthropic の基盤が第三者の URL を取りに行く道は閉じている。残るのは、`/v1/messages` の中身として、こちらの契約の中で文章を送ること。
 - **pf の外の道**：pf の user の規則は TCP と UDP しか見ない。DNS（mDNSResponder）、ICMP、Unix ドメインのソケット、XPC でほかの利用者として動くシステムのデーモンに通信を頼む道（NSURLSession のバックグラウンドの転送など）は残る。Claude の Bash と検査は sandbox の中で動くので、そこから使えるかを §7 で確かめる。
 - **公開の PR の CI**：同じリポジトリのブランチからの PR の CI は、リポジトリの secrets に届く。今の ci.yml が使うのは gitleaks の job の `GITHUB_TOKEN`（`contents: read`）だけ。ほかの secrets を使う workflow を足すときは、実装席の PR で動かさない。
 - **テストのコードで検査を偽る**：テストのコードは検査（`check` と CI）の結果を偽れる（import のときに 0 で終わる、テストを消す、など）。禁止の場所で止められるのは設定の書き換えだけ。最後は、別の席の検査とマージの判断に頼る。
@@ -438,6 +444,12 @@ claude -p <固定の文＋伝票の中身> --restricted --add-dir /Users/erpbot/
 | 中-6 ログインの場の引き継ぎ | 前提 9 |
 | 中-7 承認の区分 | `owner` は当面断る（§4.1） |
 | 低 1〜12 | `--verbose`、MagicDNS の名前、gitleaks の ignore、bundle をやめた、外の錨を写しにも、cron.deny・at.deny、kill の繰り返し、Issue を閉じる言葉、Tailscale の後の起動、pf の持続と IPv6、`~/seat-out/` を作業のフォルダの外へ、main の保護（本文の各所） |
+
+### 7 回目（2026-12-25、高 0・中 1・低 6）
+| 指摘 | 対応 |
+|---|---|
+| 中-1 本文の確かめが断るものを並べる形で、URL の source と読み方の違いが抜ける | 許すものを並べる形（最上位のキー、content block、source）、重複キーを断る、確かめた値を JSON にし直して送る（§5.3、§7、§9） |
+| 低 1〜6 | キーのファイルを root:erpkey に揃えた、鍵の中継は標準入力の EOF と時間の上限で終わる・後片付けも終わらせる、sudoers の枠に erpkey の行、uid の照合に erpkey、`set skip on lo0`、`compare_digest` と `Authorization` |
 
 ### 6 回目（2026-12-25、高 1・中 2・低 8）
 | 指摘 | 対応 |
