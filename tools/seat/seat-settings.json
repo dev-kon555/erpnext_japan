@@ -1,0 +1,52 @@
+{
+  "disableAllHooks": false,
+  "permissions": {
+    "allow": [
+      "Read(//Users/erpbot/work/**)",
+      "Edit(//Users/erpbot/work/**)",
+      "Write(//Users/erpbot/work/**)",
+      "Read(//Users/erpbot/seat-out/**)",
+      "Edit(//Users/erpbot/seat-out/**)",
+      "Write(//Users/erpbot/seat-out/**)",
+      "Bash(/Library/Application Support/erpnext-japan/seat/venv/bin/python -m pytest -q -c /Library/Application Support/erpnext-japan/seat/pytest.ini --rootdir . tools/kpi)",
+      "Bash(/Library/Application Support/erpnext-japan/seat/venv/bin/python -m pytest -q -c /Library/Application Support/erpnext-japan/seat/pytest.ini --rootdir . tests/tax)",
+      "Bash(/Library/Application Support/erpnext-japan/seat/venv/bin/python -m pytest -q -c /Library/Application Support/erpnext-japan/seat/pytest.ini --rootdir . mcp-server/tests)",
+      "Bash(ls)",
+      "Bash(ls -la)",
+      "Bash(pwd)"
+    ],
+    "deny": [
+      "WebFetch",
+      "WebSearch",
+      "NotebookEdit",
+      "Read(~/.ssh/**)",
+      "Read(//Users/erpdev/**)",
+      "Read(//private/var/erpnext-japan/**)",
+      "Read(//Library/Application Support/erpnext-japan/seat/**)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": false,
+    "allowUnsandboxedCommands": false,
+    "network": {
+      "allowedDomains": [],
+      "allowUnixSockets": [],
+      "allowLocalBinding": false
+    }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9 -I '/Library/Application Support/erpnext-japan/seat/seat_hook.py'",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

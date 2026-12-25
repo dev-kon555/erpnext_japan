@@ -1,0 +1,9 @@
+# 実装席の送信係が使う gitleaks の設定（root の持ち物として置く）。既定の規則に、Anthropic の認証の形を足す。
+[extend]
+useDefault = true
+
+[[rules]]
+id = "anthropic-credential"
+description = "Anthropic の API キー・OAuth の token の形"
+regex = '''sk-ant-[A-Za-z0-9_-]{8,}'''
+keywords = ["sk-ant-"]

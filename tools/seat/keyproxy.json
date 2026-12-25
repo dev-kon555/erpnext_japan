@@ -1,0 +1,7 @@
+{
+  "port": 47811,
+  "models_prefix": ["claude-"],
+  "max_tokens": 64000,
+  "max_requests": 3000,
+  "betas_allowed": []
+}

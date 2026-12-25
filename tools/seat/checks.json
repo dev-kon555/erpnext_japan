@@ -1,0 +1,35 @@
+{
+  "pytest-kpi": [
+    "/Library/Application Support/erpnext-japan/seat/venv/bin/python",
+    "-m",
+    "pytest",
+    "-q",
+    "-c",
+    "/Library/Application Support/erpnext-japan/seat/pytest.ini",
+    "--rootdir",
+    ".",
+    "tools/kpi"
+  ],
+  "pytest-tax": [
+    "/Library/Application Support/erpnext-japan/seat/venv/bin/python",
+    "-m",
+    "pytest",
+    "-q",
+    "-c",
+    "/Library/Application Support/erpnext-japan/seat/pytest.ini",
+    "--rootdir",
+    ".",
+    "tests/tax"
+  ],
+  "pytest-mcp": [
+    "/Library/Application Support/erpnext-japan/seat/venv/bin/python",
+    "-m",
+    "pytest",
+    "-q",
+    "-c",
+    "/Library/Application Support/erpnext-japan/seat/pytest.ini",
+    "--rootdir",
+    ".",
+    "mcp-server/tests"
+  ]
+}
