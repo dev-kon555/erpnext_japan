@@ -563,3 +563,39 @@ def test_stream_broker_stop(monkeypatch, tmp_path):
     monkeypatch.setattr(seat, "broker", fake_broker_factory("import time\nwhile True:\n print('x', flush=True)\n time.sleep(0.2)"))
     _, end = seat.stream_broker({"cmd": "run"}, b"", 1e18)
     assert end == "stop" and "procs" in called
+
+
+# ---------------------------------------------------------------- pf（設計 前提 6）
+
+def _pf_conf():
+    return (HERE / "pf-seat.conf").read_text(encoding="utf-8")
+
+
+def test_pf_port_matches_keyproxy():
+    port = json.loads((HERE / "keyproxy.json").read_text())["port"]
+    rules = [l for l in _pf_conf().splitlines() if l and not l.startswith("#")]
+    assert rules[0] == "pass out quick on lo0 inet proto tcp from any to 127.0.0.1 port %d user erpbot keep state" % port
+    assert all(r.startswith("block return out quick inet") and r.endswith("user erpbot") for r in rules[1:])
+    assert len(rules) == 3
+
+
+@pytest.mark.skipif(not Path("/sbin/pfctl").exists(), reason="pfctl が無い")
+def test_pf_guard_patterns_match_pfctl_output(tmp_path):
+    """pfctl -n で読んだ規則の表示が、pf-guard.sh の確かめの正規表現に合う（root は要らない）。"""
+    import re
+    conf = tmp_path / "pf.conf"
+    conf.write_text(_pf_conf().replace("user erpbot", "user nobody"))
+    out = subprocess.run(["/sbin/pfctl", "-nvf", str(conf)], capture_output=True, text=True).stdout
+    import pwd
+    uid = str(pwd.getpwnam("nobody").pw_uid & 0xFFFFFFFF)
+    lines = out.splitlines()
+    assert any(re.match(r"^pass out quick on lo0 inet proto tcp from any to 127\.0\.0\.1 port = 47811 .*user = %s " % uid, l)
+               for l in lines), out
+    assert sum(bool(re.match(r"^block return out quick inet6? proto (tcp|udp) all user = %s( |$)" % uid, l)) for l in lines) >= 4, out
+
+
+def test_pf_guard_script_checks():
+    s = (HERE / "pf-guard.sh").read_text(encoding="utf-8")
+    assert 'ANCHOR="com.apple/erpnext-japan-seat"' in s
+    assert "set[[:space:]]+skip" in s and 'printf \'pf-guard: %s\\n\' "$1" > "$STOP"' in s
+    assert subprocess.run(["/bin/sh", "-n", str(HERE / "pf-guard.sh")]).returncode == 0

@@ -7,6 +7,7 @@
 #   sudo sh install.sh ticket-key                        # 任意。伝票の印の鍵を作る（置くと印が必須。表示は 1 回だけ）
 #   sudo sh install.sh claude-key                        # erpbot の Claude の API キーを置く（標準入力から）
 #   sudo sh install.sh venv <Python 3.12 の実体のパス>     # 検査に使う venv（ハッシュで固定した依存）
+#   sudo sh install.sh pf | pf-off                       # erpbot の通信を鍵の中継のポートだけにする pf と、その見張り
 #   sudo sh install.sh enable | disable                  # 実装席を有効・無効にする
 #   sudo sh install.sh uninstall                         # プログラムを取り外す（利用者は残す）
 set -eu
@@ -14,7 +15,9 @@ export LC_ALL=C
 
 D="/Library/Application Support/erpnext-japan/seat"
 PLIST="local.erpnext-japan.seat.plist"
-FILES="seat.py sender.py broker.py cleanup.py keyproxy.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini keyproxy.json $PLIST"
+PFPLIST="local.erpnext-japan.seat-pf.plist"
+PFANCHOR="com.apple/erpnext-japan-seat"
+FILES="seat.py sender.py broker.py cleanup.py keyproxy.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini keyproxy.json pf-seat.conf pf-guard.sh $PFPLIST $PLIST"
 PY="/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9"
 SUDOERS="/etc/sudoers.d/erpnext-japan-seat"
 
@@ -197,10 +200,33 @@ PY
     [ -x "$D/venv/bin/python" ] || { echo "先に venv を実行してください" >&2; exit 1; }
     [ -x "$D/claude/claude" ] || { echo "先に claude-bin を実行してください" >&2; exit 1; }
     [ "$(stat -f '%Lp' /Users/erpdev)" = 700 ] || { echo "/Users/erpdev を 700 にしてから有効にする（設計 前提 7）" >&2; exit 1; }
+    [ -f "/Library/LaunchDaemons/$PFPLIST" ] && /bin/sh "$D/pf-guard.sh" || { echo "先に pf を実行してください（設計 前提 6）" >&2; exit 1; }
     touch "$D/ENABLE_SEAT"
     chown root:wheel "$D/ENABLE_SEAT"
     chmod 644 "$D/ENABLE_SEAT"
     echo "実装席を有効にした。進行役は erpdev のログインし直し（または launchctl bootstrap gui/\$(id -u erpdev) /Library/LaunchAgents/${PLIST}）で動き出す。"
+    exit 0 ;;
+  pf)
+    need_installed
+    id -u erpbot >/dev/null 2>&1 || { echo "先に accounts を実行してください" >&2; exit 1; }
+    install -o root -g wheel -m 644 "$D/$PFPLIST" "/Library/LaunchDaemons/$PFPLIST"
+    launchctl bootout "system/${PFPLIST%.plist}" 2>/dev/null || true
+    sleep 2  # bootout の直後の bootstrap は失敗することがある
+    launchctl bootstrap system "/Library/LaunchDaemons/$PFPLIST"
+    sleep 3
+    if /bin/sh "$D/pf-guard.sh"; then
+      echo "pf を有効にし、anchor ${PFANCHOR} を読み込んだ（見張りが起動のときと 1 分ごとに読み込み直す）："
+      pfctl -a "$PFANCHOR" -s rules 2>/dev/null
+    else
+      echo "pf を確かめられなかった。root の STOP が作られている。/private/var/log/erpnext-japan-seat-pf.log を見てください" >&2
+      exit 1
+    fi
+    exit 0 ;;
+  pf-off)
+    launchctl bootout "system/${PFPLIST%.plist}" 2>/dev/null || true
+    rm -f "/Library/LaunchDaemons/$PFPLIST"
+    pfctl -a "$PFANCHOR" -F rules 2>/dev/null || true
+    echo "pf の見張りを止め、anchor の規則を消した（pf そのものの有効・無効は変えない）。"
     exit 0 ;;
   disable)
     rm -f "$D/ENABLE_SEAT"
@@ -214,11 +240,15 @@ PY
     if [ -f "$D/cleanup.py" ]; then
       echo '{"mode": "procs"}' | "$PY" -I "$D/cleanup.py" || true
     fi
+    if [ -f "/Library/LaunchDaemons/$PFPLIST" ]; then
+      echo "pf の見張りが動いている。先に pf-off を実行してください（erpbot の通信の制限を外すことになるので、明示して行う）" >&2
+      exit 1
+    fi
     rm -rf "$D" "/Library/LaunchAgents/$PLIST" "$SUDOERS"
     echo "プログラムと sudoers を取り外した。利用者 erpbot・グループは残した（消すのはオーナーの判断）。"
     exit 0 ;;
   install) ;;
-  *) echo "使い方：install.sh install <SHA> | accounts | ticket-key | claude-key | claude-bin <path> | venv <python3.12> | enable | disable | uninstall" >&2; exit 1 ;;
+  *) echo "使い方：install.sh install <SHA> | accounts | ticket-key | claude-key | claude-bin <path> | venv <python3.12> | pf | pf-off | enable | disable | uninstall" >&2; exit 1 ;;
 esac
 
 SHA="${2:-}"
@@ -281,7 +311,7 @@ install -d -o root -g wheel -m 755 "$P"
 NEW="$P/seat.new"
 rm -rf "$NEW"
 install -d -o root -g wheel -m 755 "$NEW"
-for f in seat.py sender.py broker.py cleanup.py keyproxy.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini keyproxy.json requirements-dev.lock; do
+for f in seat.py sender.py broker.py cleanup.py keyproxy.py seat_hook.py seat-settings.json checks.json gitleaks.toml pytest.ini keyproxy.json pf-seat.conf pf-guard.sh $PFPLIST requirements-dev.lock; do
   install -o root -g wheel -m 644 "$TMP/$f" "$NEW/$f"
 done
 # 引き継ぐもの（鍵、認証、venv、雛形、有効化の印）
@@ -304,5 +334,8 @@ fi
 mv "$NEW" "$D"
 rm -rf "$P/seat.old"
 install -o root -g wheel -m 644 "$TMP/$PLIST" "/Library/LaunchAgents/$PLIST"
+if [ -f "/Library/LaunchDaemons/$PFPLIST" ] && ! cmp -s "$D/$PFPLIST" "/Library/LaunchDaemons/$PFPLIST"; then
+  echo "注意：pf の見張りの plist が変わった。sudo sh install.sh pf を実行し直してください。"
+fi
 echo "置いた：$SHA"
 if [ -f "$D/ENABLE_SEAT" ]; then echo "実装席：有効"; else echo "実装席：無効（accounts、claude-key、venv、enable の順。ticket-key は任意）"; fi

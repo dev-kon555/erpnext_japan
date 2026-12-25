@@ -35,10 +35,13 @@ sudo sh ~/seat-install.sh accounts            # erpbot、erpseat、sudoers（vis
 sudo sh ~/seat-install.sh claude-key          # API キー（専用の workspace、利用の上限つき、web search・web fetch は無効）。erpkey だけが読む
 sudo sh ~/seat-install.sh claude-bin <Claude Code の実行ファイル>   # root の持ち物として置く
 sudo sh ~/seat-install.sh venv <Python 3.12 の実体のパス>
-# ここで前提 1〜11 を実機で確かめる（pf、erpdev の home を 700、home の外の erpdev のもの、など）
-sudo sh ~/seat-install.sh enable
+sudo sh ~/seat-install.sh pf                  # erpbot の TCP・UDP を 127.0.0.1 の鍵の中継のポートだけに（設計 前提 6）
+# ここで前提 1〜11 を実機で確かめる（erpdev の home を 700、home の外の erpdev のもの、など）
+sudo sh ~/seat-install.sh enable              # 安全試験の後、オーナーの 2 つ目の承認を得てから
 ```
-- pf の規則（erpbot は鍵の中継のポートだけ）は、設計の前提 6 を確かめてから入れる。この PR には含めていない。
+- `claude-key` は、API キーの契約と費用のオーナーの判断が出てから（2026-12-25 うみ）。
+- pf：anchor `com.apple/erpnext-japan-seat` に `pf-seat.conf` を読み込む。`/etc/pf.conf` は変えない（OS の更新で戻るため）。root の LaunchDaemon `local.erpnext-japan.seat-pf` の `pf-guard.sh` が、起動のときと 1 分ごとに pf を有効にして読み込み直し、規則が入ったことを確かめる。確かめられなければ root の STOP を作る（閉じた側に倒れる）。`/etc/pf.conf` に `set skip` があると STOP になる。
+- `pf-off` は erpbot の通信の制限を外すので、`uninstall` の前に明示して行う。
 
 ## 止め方
 | 方法 | 効き方 |
@@ -54,7 +57,7 @@ sudo sh ~/seat-install.sh enable
 
 ## 試していないこと（設置の前に実機で）
 - sudo での仲介と後片付け、erpbot の Claude の起動（`--restricted` と `--add-dir`、sandbox の設定の書き方、`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`）
-- `sandbox-exec` の規則で検査が動くこと、pf、`launchctl bootout user/<uid>`
+- `sandbox-exec` の規則で検査が動くこと、pf（`pf-guard.sh` の規則の確かめが実機の `pfctl -s rules` の形と合うか）、`launchctl bootout user/<uid>`
 - 設計 §7 の安全試験の全部
 
 ## テスト
