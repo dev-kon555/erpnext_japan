@@ -98,7 +98,7 @@ PATH_RE = re.compile(r"[A-Za-z0-9._/*-]{1,200}")
 CHECK_RE = re.compile(r"[ -~]{1,200}")  # 表示できる ASCII だけ。使える検査かは見張りが一覧で決める
 EXPIRES_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 TICKET_KEYS = {"unit", "purpose", "allowed_paths", "done_when", "checks", "expires_at", "nonce", "approval", "ref", "sig"}
-REQUIRED_KEYS = TICKET_KEYS - {"ref"}
+REQUIRED_KEYS = TICKET_KEYS - {"ref", "sig"}  # sig は任意（既定は無効。2026-12-25 うみ）
 
 
 class Refused(Exception):
@@ -302,15 +302,17 @@ def validate_ticket(t, now: datetime, used_nonces: set) -> dict:
         raise Refused("使い回しの nonce")
     if t["approval"] not in ("self", "owner"):
         raise Refused("approval は self か owner")
-    if not isinstance(t["sig"], str) or not re.fullmatch(r"[0-9a-f]{64}", t["sig"]):
-        raise Refused("sig は 64 桁の小文字の 16 進（HMAC-SHA256。確かめるのは見張り）")
+    if "sig" in t and (not isinstance(t["sig"], str) or not re.fullmatch(r"[0-9a-f]{64}", t["sig"])):
+        raise Refused("sig は任意。付けるなら 64 桁の小文字の 16 進（HMAC-SHA256。確かめるのは見張り）。要らないときは項目ごと省く")
     if "ref" in t and t["ref"] is None:
         raise Refused("ref が要らないときは項目ごと省く（印の計算が合わなくなるため）")
     ref = t.get("ref")
     if ref is not None and (not isinstance(ref, int) or isinstance(ref, bool) or not 1 <= ref <= 10**9):
         raise Refused("ref は Issue の番号（整数）")
-    out = {k: t[k] for k in ("unit", "purpose", "done_when", "checks", "expires_at", "nonce", "approval", "sig")}
+    out = {k: t[k] for k in ("unit", "purpose", "done_when", "checks", "expires_at", "nonce", "approval")}
     out["allowed_paths"] = paths
+    if "sig" in t:
+        out["sig"] = t["sig"]
     if ref is not None:
         out["ref"] = ref
     return out

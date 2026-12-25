@@ -541,11 +541,13 @@ def test_more_forbidden(path):
 
 # ---------------------------------------------------------------- 検査の指摘（1 回目）への試験
 
-def test_sig_required_and_kept(env):
+def test_sig_optional_and_kept(env):
     t = ticket()
     del t["sig"]
-    with pytest.raises(relay.Refused, match="足りない"):
-        relay.validate_ticket(t, NOW, set())
+    assert "sig" not in relay.validate_ticket(t, NOW, set())  # 印は任意（既定は無効。2026-12-25 うみ）
+    for bad in (None, "", 5, "ab" * 31):
+        with pytest.raises(relay.Refused, match="sig"):
+            relay.validate_ticket(ticket(sig=bad), NOW, set())
     with pytest.raises(relay.Refused, match="sig"):
         relay.validate_ticket(ticket(sig="AB" * 32), NOW, set())
     r = env["make"]()
@@ -554,6 +556,16 @@ def test_sig_required_and_kept(env):
     stored = json.loads((env["dir"] / "tickets" / (tid + ".json")).read_text())
     original = ticket()
     assert {k: stored[k] for k in original} == original  # 受けた伝票を変えずに置く
+
+
+def test_unsigned_ticket_is_placed(env):
+    r = env["make"]()
+    t = ticket()
+    del t["sig"]
+    _, payload, _ = call(r, "submit_ticket", {"ticket": t})
+    tid = json.loads(payload["result"]["content"][0]["text"])["ticket_id"]
+    stored = json.loads((env["dir"] / "tickets" / (tid + ".json")).read_text())
+    assert "sig" not in stored and {k: stored[k] for k in t} == t
 
 
 @pytest.mark.parametrize("text", ["a\x7fb", "a\x85b", "a‮b", "a​b", "a﻿b"])
