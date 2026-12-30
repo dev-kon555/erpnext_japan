@@ -67,6 +67,26 @@ docker compose down -v       # コンテナとデータをすべて消す（空�
 rm .env                      # パスワードも作り直す場合
 ```
 
+## 試験用の環境（erpnext_japan 入り、127.0.0.1:8081）
+
+道具呼び出しの試験と、画面での確認のための環境です。8080 の検証環境（erpnext だけ、科目表 Standard）は変えません。
+
+```sh
+deploy/dev/probe-env.sh     # main の最新で実行する。先に setup.sh でイメージを作っておく
+```
+
+- 公開は 127.0.0.1:8081 だけ。会社は架空（試験用架空商事株式会社、JPY、会計年度 2026-04-01〜2027-03-31、科目表「日本（erpnext_japan）」）。
+- パスワードと API キーは、リポジトリの外の `~/llm-work/probe-env/.env`（権限 600）にだけ書きます。画面・記録には出ません。画面に入るときは、そのファイルを自分で開いてください。
+- 終わっても消しません。止める・消すときは次を使います。
+
+  ```sh
+  docker compose -p erpnext-japan-probe -f ~/llm-work/probe-env/compose.yaml stop      # 止める（データは残る）
+  docker compose -p erpnext-japan-probe -f ~/llm-work/probe-env/compose.yaml start     # 再開する
+  docker compose -p erpnext-japan-probe -f ~/llm-work/probe-env/compose.yaml down -v   # データごと消す
+  ```
+
+- 試験の決まりは [docs/design/tool-call-probe.md](../../docs/design/tool-call-probe.md)。
+
 ## 注意
 
 - buildx が無い環境では、イメージを作るときに「legacy builder は非推奨」という警告が出ますが、イメージは作れます。
