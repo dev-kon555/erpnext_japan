@@ -1,5 +1,7 @@
 # MUSE_BRIEF — オーケストレーション要約
 
+> 2026-12-30 から司令は Claude Code（Opus）。うみ（Muse）は開発から外れた。体制と席の割当は `CLAUDE.md` が正本で、下の「配分の原則」は経緯として残す。
+
 ## ゴール
 AI が ERPNext を日本の中小企業に導入・設定・カスタマイズできるようにし、導入コストを下げる。
 土台は OSS の ERPNext、操作の窓口は MCP。発想の元は SolidCraft（AI が MCP で操作できる OSS CAD）。
