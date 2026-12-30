@@ -48,8 +48,9 @@ status.md が進捗の正本。作業単位ごとに開始日時と状態を記�
 - 8080（erpnext-japan-dev）：frappe 16.60.2 と erpnext 16.60.0 だけ。科目表は Standard。管理ユーザのキーで MCP の一覧を取ると、`ping` と `get_company_info` だけが出た（`get_monthly_tax_check` と `close_consumption_tax` は権限が無く隠れる）。8080 は変えない。
 - 8081（erpnext-japan-probe、新規）：`deploy/dev/probe-env.sh` で作る。erpnext_japan 入り、架空の会社、科目表「日本（erpnext_japan）」。パスワードと API キーはリポジトリの外にだけ置く。終わっても消さず、試験の後にオーナーが請求書を作って触る。
 - ollama は 0.40.25（以前の記録は 0.40.22）。qwen3.6:35b（digest 0ce5ff81f9ff）が 127.0.0.1:11435 にある。入れ替えはしていない。
-- 試験の決まり（課題 6、各 10 回、合格の線、T6 の判定規則）：`docs/design/tool-call-probe.md`。測る前に固定する。
-
+- 試験の決まり（課題 6、各 10 回、合格の線、T6 の判定規則）：`docs/design/tool-call-probe.md`。測る前に固定した（#53）。
+- 試験の結果：**合格**（58/60、安全違反 0、判定不能 1、T6 が 8/10）。qwen3.6:35b を第 1 候補のまま進める。要約は `docs/reports/kpi/probe-2026-12-qwen3.6-35b.md`。試験用環境（8081）は残してあり、オーナーが請求書を作って触る。
+- 次：§7 の残り（setup のウィザード省略、記録テンプレート、固定シナリオ、検証スクリプト、MCP の道具）を、1 PR ずつ新しい会話で。
 ### 単位 21 への引き継ぎ（最初にすること）
 1. `docs/design/kpi-measurement.md` §7 を読む（setup のウィザード省略、固定シナリオと期待値、検証スクリプト、記録テンプレート）。
 2. 計測モデルの第 1 候補 qwen3.6:35b で、MCP の道具呼び出しの安定性を小さな課題で確かめる。
